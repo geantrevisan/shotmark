@@ -142,12 +142,12 @@ namespace ShotMark.Core
 
         internal static double DistanceToSegment(Point p, Point a, Point b)
         {
-            Vector ab = b - a;
+            Vector ab = Geo.Diff(b, a);
             double len2 = ab.SquaredLength;
-            if (len2 < 1e-9) return (p - a).Length;
-            double t = Math.Max(0, Math.Min(1, Geo.Dot(p - a, ab) / len2));
+            if (len2 < 1e-9) return Geo.Diff(p, a).Length;
+            double t = Math.Max(0, Math.Min(1, Geo.Dot(Geo.Diff(p, a), ab) / len2));
             Point proj = a + ab * t;
-            return (p - proj).Length;
+            return Geo.Diff(p, proj).Length;
         }
 
         /// <summary>
@@ -239,7 +239,7 @@ namespace ShotMark.Core
         }
 
         [JsonIgnore]
-        public double Length => (P2 - P1).Length;
+        public double Length => Geo.Diff(P2, P1).Length;
     }
 
     public sealed class LineAnnotation : TwoPointAnnotation
@@ -272,7 +272,7 @@ namespace ShotMark.Core
         {
             get
             {
-                var v = P2 - P1;
+                var v = Geo.Diff(P2, P1);
                 if (v.Length < 1e-6) return new Vector(0, -1);
                 v = Geo.Unit(v);
                 return new Vector(-v.Y, v.X);
@@ -292,20 +292,20 @@ namespace ShotMark.Core
         {
             if (index == 2)
             {
-                Curve = Geo.Dot(p - Mid, Normal);
+                Curve = Geo.Dot(Geo.Diff(p, Mid), Normal);
                 return;
             }
             // Keep the bend's absolute position while an end moves.
             var bend = Mid + Normal * Curve;
             base.DragHandle(index, p);
-            Curve = Geo.Dot(bend - Mid, Normal);
+            Curve = Geo.Dot(Geo.Diff(bend, Mid), Normal);
         }
 
         public override void TransformPoints(Func<Point, Point> map)
         {
             var bend = map(Mid + Normal * Curve);
             base.TransformPoints(map);
-            Curve = Geo.Dot(bend - Mid, Normal);
+            Curve = Geo.Dot(Geo.Diff(bend, Mid), Normal);
         }
 
         public override Rect GetBounds()
@@ -333,8 +333,8 @@ namespace ShotMark.Core
             var brush = ColorUtil.Brush(StrokeColor);
 
             // Direction of the line arriving at each end.
-            Vector endDir = Geo.Unit(IsCurved ? P2 - Control : P2 - P1);
-            Vector startDir = Geo.Unit(IsCurved ? P1 - Control : P1 - P2);
+            Vector endDir = Geo.Unit(IsCurved ? Geo.Diff(P2, Control) : Geo.Diff(P2, P1));
+            Vector startDir = Geo.Unit(IsCurved ? Geo.Diff(P1, Control) : Geo.Diff(P1, P2));
 
             // Stop the shaft inside the heads so its square end never pokes out.
             Point shaftEnd = P2 - endDir * (head * 0.6);
@@ -524,7 +524,7 @@ namespace ShotMark.Core
         public override bool HitTest(Point p)
         {
             double tol = EffectiveThickness / 2 + 5;
-            if (Points.Count == 1) return (Points[0].ToPoint() - p).Length <= tol;
+            if (Points.Count == 1) return Geo.Diff(Points[0].ToPoint(), p).Length <= tol;
             for (int i = 1; i < Points.Count; i++)
             {
                 if (DistanceToSegment(p, Points[i - 1].ToPoint(), Points[i].ToPoint()) <= tol) return true;
@@ -627,7 +627,7 @@ namespace ShotMark.Core
             if (box.Contains(tail)) return shape;
 
             var c = new Point(box.X + box.Width / 2, box.Y + box.Height / 2);
-            Vector d = tail - c;
+            Vector d = Geo.Diff(tail, c);
             double baseHalf = Math.Max(6, Math.Min(box.Width, box.Height) * 0.22);
             Point a, b;
             // Pick the side of the box facing the tail.

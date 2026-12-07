@@ -29,6 +29,9 @@ namespace ShotMark.Core
             return new Rect(r.X + pad, r.Y + pad, w, h);
         }
 
+        /// <summary>The vector from <paramref name="b"/> to <paramref name="a"/> (in Avalonia, Point - Point is a Point).</summary>
+        public static Vector Diff(Point a, Point b) => new Vector(a.X - b.X, a.Y - b.Y);
+
         /// <summary>Unit vector (zero stays zero).</summary>
         public static Vector Unit(Vector v)
         {
