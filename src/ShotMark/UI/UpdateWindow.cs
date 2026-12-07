@@ -1,9 +1,12 @@
 using System;
-using System.Diagnostics;
 using System.Threading;
-using System.Windows;
-using System.Windows.Controls;
-using System.Windows.Media;
+using System.Threading.Tasks;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Layout;
+using Avalonia.Media;
+using ShotMark.Core;
+using ShotMark.Platform;
 using ShotMark.Services;
 
 namespace ShotMark.UI
@@ -12,7 +15,7 @@ namespace ShotMark.UI
     public sealed class UpdateWindow : Window
     {
         private readonly UpdateInfo _info;
-        private readonly Func<bool> _canInstall;
+        private readonly Func<Task<bool>> _canInstall;
         private readonly Action _exitForInstall;
         private readonly TextBlock _status;
         private readonly ProgressBar _progress;
@@ -24,71 +27,71 @@ namespace ShotMark.UI
         /// <summary>The user chose "Pular esta versão".</summary>
         public bool Skipped { get; private set; }
 
-        /// <param name="canInstall">Returns false (after telling the user why) when ShotMark cannot close right now, e.g. while recording.</param>
+        /// <param name="canInstall">Completes with false (after telling the user why) when ShotMark cannot close right now, e.g. while recording.</param>
         /// <param name="exitForInstall">Closes ShotMark once the installer has started.</param>
-        public UpdateWindow(UpdateInfo info, Func<bool> canInstall, Action exitForInstall)
+        public UpdateWindow(UpdateInfo info, Func<Task<bool>> canInstall, Action exitForInstall)
         {
             _info = info;
             _canInstall = canInstall;
             _exitForInstall = exitForInstall;
 
             Title = "Atualização do ShotMark";
+            Icon = AppIcon.Window;
             Width = 560;
             Height = 460;
             MinWidth = 420;
             MinHeight = 320;
-            ResizeMode = ResizeMode.CanResizeWithGrip;
             ShowInTaskbar = true;
             Topmost = true;
-            Background = (Brush)Application.Current.FindResource("WindowBg");
-            Foreground = (Brush)Application.Current.FindResource("Fg");
-            FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI");
+            Background = Res.Brush("WindowBg");
+            Foreground = Res.Brush("Fg");
+            FontFamily = Fonts.Resolve("Segoe UI Variable Text, Segoe UI");
             FontSize = 13;
             WindowFit.SizeToMonitor(this, 0.6, 0.7, 560, 460);
-            SourceInitialized += (_, _) => Native.NativeMethods.UseDarkTitleBar(this);
+            Opened += (_, _) => PlatformServices.Current.ApplyTraits(this, WindowTraits.DarkTitleBar);
 
             var title = new TextBlock
             {
                 Text = $"ShotMark {info.VersionText} está disponível",
                 FontSize = 18,
-                FontWeight = FontWeights.SemiBold,
+                FontWeight = FontWeight.SemiBold,
             };
             var subtitle = new TextBlock
             {
                 Text = $"Você está usando a versão {UpdateService.Format(UpdateService.CurrentVersion)}." +
                        (info.AssetUrl == null ? " Esta versão precisa ser baixada pela página de releases." : ""),
-                Foreground = (Brush)Application.Current.FindResource("FgMuted"),
+                Foreground = Res.Brush("FgMuted"),
                 Margin = new Thickness(0, 4, 0, 12),
                 TextWrapping = TextWrapping.Wrap,
             };
 
             var notes = new Border
             {
-                Background = (Brush)Application.Current.FindResource("PanelBg"),
-                BorderBrush = (Brush)Application.Current.FindResource("LineBrush"),
+                Background = Res.Brush("PanelBg"),
+                BorderBrush = Res.Brush("LineBrush"),
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(10),
                 Padding = new Thickness(16, 12, 8, 4),
                 Child = MarkdownView.Create(string.IsNullOrWhiteSpace(info.Notes) ? "(sem notas para esta versão)" : info.Notes),
             };
 
-            _progress = new ProgressBar { Height = 6, Minimum = 0, Maximum = 1, Margin = new Thickness(0, 12, 0, 0), Visibility = Visibility.Collapsed };
+            _progress = new ProgressBar { Height = 6, MinHeight = 6, Minimum = 0, Maximum = 1, Margin = new Thickness(0, 12, 0, 0), IsVisible = false };
             _status = new TextBlock
             {
-                Foreground = (Brush)Application.Current.FindResource("FgMuted"),
+                Foreground = Res.Brush("FgMuted"),
                 Margin = new Thickness(0, 6, 0, 0),
                 TextWrapping = TextWrapping.Wrap,
             };
 
             _install = new Button { Content = info.AssetUrl != null ? "Atualizar agora" : "Abrir página da versão", Padding = new Thickness(16, 7, 16, 7), IsDefault = true };
-            if (Application.Current.TryFindResource("AccentButton") is Style accent) _install.Style = accent;
+            if (Res.Theme("AccentButton") is { } accent) _install.Theme = accent;
             _skip = new Button { Content = "Pular esta versão", Padding = new Thickness(12, 7, 12, 7), Margin = new Thickness(0, 0, 8, 0) };
             _later = new Button { Content = "Depois", Padding = new Thickness(12, 7, 12, 7), Margin = new Thickness(0, 0, 8, 0), IsCancel = true };
 
             _install.Click += (_, _) => Install();
             _skip.Click += (_, _) => { Skipped = true; Close(); };
             _later.Click += (_, _) => Close();
-            Closing += (_, e) =>
+            Closing += (_, _) =>
             {
                 if (_cts != null && !_cts.IsCancellationRequested) _cts.Cancel(); // closing cancels a running download
             };
@@ -117,20 +120,27 @@ namespace ShotMark.UI
         {
             if (_info.AssetUrl == null)
             {
-                OpenPage();
+                Shell.OpenUrl(_info.PageUrl);
                 Close();
                 return;
             }
-            if (!_canInstall()) return;
 
+            // The question may take a while (it can show a message): no second click meanwhile.
             _install.IsEnabled = false;
             _skip.IsEnabled = false;
-            _progress.Visibility = Visibility.Visible;
-            _progress.IsIndeterminate = _info.AssetSize <= 0;
-            _status.Text = "Baixando…";
-            _cts = new CancellationTokenSource();
             try
             {
+                if (!await _canInstall())
+                {
+                    _install.IsEnabled = true;
+                    _skip.IsEnabled = true;
+                    return;
+                }
+
+                _progress.IsVisible = true;
+                _progress.IsIndeterminate = _info.AssetSize <= 0;
+                _status.Text = "Baixando…";
+                _cts = new CancellationTokenSource();
                 var progress = new Progress<double>(p =>
                 {
                     _progress.IsIndeterminate = false;
@@ -141,7 +151,7 @@ namespace ShotMark.UI
                 });
                 string file = await UpdateService.DownloadAsync(_info, progress, _cts.Token);
 
-                if (!_canInstall()) { ResetButtons("Download concluído. Tente de novo quando terminar."); return; }
+                if (!await _canInstall()) { ResetButtons("Download concluído. Tente de novo quando terminar."); return; }
                 _status.Text = _info.IsInstaller ? "Abrindo o instalador… o ShotMark será reaberto ao final." : "Aplicando… o ShotMark será reaberto em instantes.";
                 UpdateService.StartInstall(_info, file);
                 Log.Info($"Atualização para {_info.VersionText} iniciada ({_info.AssetName}).");
@@ -163,15 +173,9 @@ namespace ShotMark.UI
         private void ResetButtons(string message)
         {
             _status.Text = message;
-            _progress.Visibility = Visibility.Collapsed;
+            _progress.IsVisible = false;
             _install.IsEnabled = true;
             _skip.IsEnabled = true;
-        }
-
-        private void OpenPage()
-        {
-            try { Process.Start(new ProcessStartInfo(_info.PageUrl) { UseShellExecute = true }); }
-            catch (Exception ex) { Log.Error("Abrir página da versão", ex); }
         }
     }
 }

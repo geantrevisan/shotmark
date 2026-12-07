@@ -5,21 +5,21 @@ using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using System.Windows.Media.Imaging;
+using Avalonia.Media.Imaging;
 
 namespace ShotMark.Core
 {
     /// <summary>A capture being edited: the base image plus editable annotations.</summary>
     public sealed class CaptureDocument
     {
-        public CaptureDocument(BitmapSource image)
+        public CaptureDocument(Bitmap image)
         {
             Image = image;
         }
 
         public string Id { get; set; } = Guid.NewGuid().ToString("N");
         public DateTime CreatedUtc { get; set; } = DateTime.UtcNow;
-        public BitmapSource Image { get; set; }
+        public Bitmap Image { get; set; }
         public List<Annotation> Annotations { get; set; } = new List<Annotation>();
 
         /// <summary>Location of the .smk file, or null if never saved.</summary>
@@ -64,6 +64,7 @@ namespace ShotMark.Core
             public List<Annotation> Annotations { get; set; } = new List<Annotation>();
         }
 
+        /// <summary>Writes the project file. UI thread only (the preview is rendered with the annotations).</summary>
         public static void Save(CaptureDocument doc, string path)
         {
             var dir = Path.GetDirectoryName(path);
@@ -93,13 +94,14 @@ namespace ShotMark.Core
             doc.FilePath = path;
         }
 
+        /// <summary>Reads a project file. Safe to call from a background thread.</summary>
         public static CaptureDocument Load(string path)
         {
             using var fs = File.OpenRead(path);
             using var zip = new ZipArchive(fs, ZipArchiveMode.Read);
 
             var imageEntry = zip.GetEntry(ImageEntry) ?? throw new InvalidDataException("Arquivo .smk sem imagem.");
-            BitmapSource image;
+            Bitmap image;
             using (var s = imageEntry.Open()) image = ImageUtil.Decode(s);
 
             var doc = new CaptureDocument(image) { FilePath = path };
@@ -120,7 +122,7 @@ namespace ShotMark.Core
             return doc;
         }
 
-        public static BitmapSource? LoadPreview(string path, int decodeWidth)
+        public static Bitmap? LoadPreview(string path, int decodeWidth)
         {
             try
             {
@@ -134,14 +136,7 @@ namespace ShotMark.Core
                 s.CopyTo(ms);
                 ms.Position = 0;
 
-                var bmp = new BitmapImage();
-                bmp.BeginInit();
-                bmp.CacheOption = BitmapCacheOption.OnLoad;
-                bmp.DecodePixelWidth = decodeWidth;
-                bmp.StreamSource = ms;
-                bmp.EndInit();
-                bmp.Freeze();
-                return bmp;
+                return Bitmap.DecodeToWidth(ms, Math.Max(1, decodeWidth), BitmapInterpolationMode.HighQuality);
             }
             catch (Exception)
             {

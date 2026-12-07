@@ -2,18 +2,10 @@ using System;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Threading;
-using System.Windows.Threading;
-using ShotMark.Native;
+using Avalonia.Threading;
 
-namespace ShotMark.Capture
+namespace ShotMark.Platform.Windows
 {
-    public enum PrintScreenAction
-    {
-        Region,
-        ActiveWindow,
-        FullScreen,
-    }
-
     /// <summary>
     /// Takes over the Print Screen key system-wide with a low-level keyboard hook, so it works in
     /// every application even when another tool (Windows Snipping Tool, other capture apps) has
@@ -24,19 +16,17 @@ namespace ShotMark.Capture
     /// big capture, OCR…) would delay every key press in Windows, and Windows silently removes a
     /// hook that keeps timing out — Print Screen would stop working until ShotMark restarted.
     /// </summary>
-    public sealed class PrintScreenHook : IDisposable
+    internal sealed class PrintScreenHook : IDisposable
     {
         private readonly NativeMethods.LowLevelKeyboardProc _proc; // keep a reference: the GC must not collect the callback
-        private readonly Dispatcher _dispatcher;
         private readonly Action<PrintScreenAction> _onPress;
         private readonly Thread _thread;
         private IntPtr _hook;
         private uint _threadId;
         private bool _disposed;
 
-        public PrintScreenHook(Dispatcher dispatcher, Action<PrintScreenAction> onPress)
+        public PrintScreenHook(Action<PrintScreenAction> onPress)
         {
-            _dispatcher = dispatcher;
             _onPress = onPress;
             _proc = Callback;
 
@@ -89,7 +79,7 @@ namespace ShotMark.Capture
                                        : shift ? PrintScreenAction.FullScreen
                                        : PrintScreenAction.Region;
                             // Never do real work inside the hook: hand it to the UI thread and return at once.
-                            _dispatcher.BeginInvoke(new Action(() => _onPress(action)));
+                            Dispatcher.UIThread.Post(() => _onPress(action));
                         }
                         return new IntPtr(1); // swallow both key down and key up
                     }

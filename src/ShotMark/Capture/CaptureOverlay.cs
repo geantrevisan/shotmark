@@ -3,16 +3,17 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Threading.Tasks;
-using System.Windows;
-using System.Windows.Input;
-using System.Windows.Interop;
-using System.Windows.Media;
-using System.Windows.Media.Imaging;
-using System.Windows.Threading;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Media;
+using Avalonia.Media.Imaging;
+using Avalonia.Media.Immutable;
+using Avalonia.Rendering;
+using Avalonia.Threading;
 using ShotMark.Core;
-using ShotMark.Native;
+using ShotMark.Platform;
 using ShotMark.UI;
-using Drawing = System.Drawing;
 
 namespace ShotMark.Capture
 {
@@ -35,55 +36,102 @@ namespace ShotMark.Capture
     /// </summary>
     public sealed class CaptureOverlay : Window
     {
-        private readonly Drawing.Rectangle _virtual;
+        private readonly PixelRect _area;          // what the window covers, in screen pixels
+        private readonly PixelPoint _offset;       // top-left of that area inside the screenshot
+        private readonly Bitmap? _ownedShot;
+        private readonly OverlaySurface _surface;
 
-        public CaptureOverlay(BitmapSource screenshot, Drawing.Rectangle virtualScreen, List<SnapRegion> snapRegions, bool actionBar = false, string? prompt = null)
+        public CaptureOverlay(Bitmap screenshot, PixelRect virtualScreen, List<SnapRegion> snapRegions, bool actionBar = false, string? prompt = null)
         {
-            _virtual = virtualScreen;
-            Title = "ShotMark";
-            WindowStyle = WindowStyle.None;
-            ResizeMode = ResizeMode.NoResize;
+            var platform = PlatformServices.Current;
+            var shot = screenshot;
+            var regions = snapRegions;
+            _area = virtualScreen;
+
+            if (!platform.SingleOverlaySpansMonitors)
+            {
+                // A window cannot span displays here: work on the monitor under the cursor only. The
+                // screenshot and the regions are cut down to it and the result is translated back.
+                var monitor = WindowFit.MonitorAt(platform.GetCursorPosition()).Bounds.Intersect(virtualScreen);
+                if (monitor.Width > 0 && monitor.Height > 0 && monitor != virtualScreen)
+                {
+                    _area = monitor;
+                    _offset = new PixelPoint(monitor.X - virtualScreen.X, monitor.Y - virtualScreen.Y);
+                    shot = _ownedShot = ImageUtil.Crop(screenshot, new PixelRect(_offset.X, _offset.Y, monitor.Width, monitor.Height));
+                    regions = new List<SnapRegion>();
+                    foreach (var r in snapRegions)
+                    {
+                        var cut = new PixelRect(r.Rect.X - _offset.X, r.Rect.Y - _offset.Y, r.Rect.Width, r.Rect.Height)
+                            .Intersect(new PixelRect(0, 0, monitor.Width, monitor.Height));
+                        if (cut.Width > 0 && cut.Height > 0) regions.Add(r with { Rect = cut });
+                    }
+                }
+            }
+
+            // Empty title: the platform backends recognise our own helper windows by it and leave them out of the snap regions.
+            Title = "";
+            Icon = AppIcon.Window;
+            SystemDecorations = SystemDecorations.None;
+            CanResize = false;
             ShowInTaskbar = false;
             Topmost = true;
             WindowStartupLocation = WindowStartupLocation.Manual;
-            Left = 0; Top = 0; Width = 10; Height = 10;
             Background = Brushes.Black;
-            Cursor = Cursors.Cross;
 
-            var surface = new OverlaySurface(screenshot, virtualScreen, snapRegions, Finish, Cancel, actionBar, prompt);
-            Content = surface;
+            // Close to the final geometry from the first frame; the platform then sets it in exact pixels.
+            double scale = WindowFit.MonitorAt(_area.Position).Scale;
+            if (!(scale > 0)) scale = 1;
+            Position = _area.Position;
+            Width = _area.Width / scale;
+            Height = _area.Height / scale;
 
-            SourceInitialized += (_, _) =>
+            _surface = new OverlaySurface(shot, _area, regions, Finish, Cancel, actionBar, prompt);
+            Content = _surface;
+
+            if (OperatingSystem.IsWindows())
             {
-                // Cover every monitor, in physical pixels.
-                var hwnd = new WindowInteropHelper(this).Handle;
                 // Mixed-DPI setups: Windows would resize the window when it spans monitors with
                 // different scaling. Swallow WM_DPICHANGED so it keeps covering everything 1:1.
-                HwndSource.FromHwnd(hwnd)?.AddHook((IntPtr h, int msg, IntPtr w, IntPtr l, ref bool handled) =>
+                Win32Properties.AddWndProcHookCallback(this, (IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam, ref bool handled) =>
                 {
                     if (msg == 0x02E0) handled = true; // WM_DPICHANGED
                     return IntPtr.Zero;
                 });
-                NativeMethods.SetWindowPos(hwnd, NativeMethods.HWND_TOPMOST,
-                    _virtual.X, _virtual.Y, _virtual.Width, _virtual.Height, NativeMethods.SWP_SHOWWINDOW);
-            };
-            Loaded += (_, _) =>
+            }
+
+            Opened += (_, _) =>
             {
-                // Started from a key press in another app: take the foreground so Esc/Enter reach us.
-                NativeMethods.ForceForeground(new WindowInteropHelper(this).Handle);
-                Activate();
-                surface.Focus();
-                Keyboard.Focus(surface);
+                // Cover every monitor, in physical pixels. Started from a key press in another app:
+                // take the foreground so Esc/Enter reach us.
+                platform.SetPixelBounds(this, _area, topmost: true, activate: true);
+                platform.ForceForeground(this);
+                _surface.Focus();
+            };
+            Activated += (_, _) => _surface.Focus();
+            Closed += (_, _) =>
+            {
+                _surface.Stop();
+                _ownedShot?.Dispose();
             };
         }
 
-        public Int32Rect? Result { get; private set; }
+        /// <summary>The selected area relative to the screenshot given to the constructor; null when cancelled.</summary>
+        public PixelRect? Result { get; private set; }
 
         public CaptureAction Action { get; private set; } = CaptureAction.Edit;
 
-        private void Finish(Int32Rect rect, CaptureAction action)
+        /// <summary>Shows the overlay; the task completes when it closes (then read <see cref="Result"/> and <see cref="Action"/>).</summary>
+        public Task ShowAsync()
         {
-            Result = rect;
+            var done = new TaskCompletionSource();
+            Closed += (_, _) => done.TrySetResult();
+            Show();
+            return done.Task;
+        }
+
+        private void Finish(PixelRect rect, CaptureAction action)
+        {
+            Result = new PixelRect(rect.X + _offset.X, rect.Y + _offset.Y, rect.Width, rect.Height);
             Action = action;
             Close();
         }
@@ -95,100 +143,183 @@ namespace ShotMark.Capture
         }
     }
 
-    internal sealed class OverlaySurface : FrameworkElement
+    internal sealed class OverlaySurface : Control, ICustomHitTest
     {
         private const double MagnifierSize = 132;
         private const int MagnifierPixels = 15;      // odd, so the cursor pixel is centred
         private const double DragThreshold = 4;
 
-        private static readonly Brush DimBrush = Frozen(new SolidColorBrush(Color.FromArgb(0x8C, 0, 0, 0)));
-        private static readonly Brush LabelBrush = Frozen(new SolidColorBrush(Color.FromArgb(0xEE, 0x1F, 0x21, 0x25)));
-        private static readonly Brush AccentBrush = Frozen(new SolidColorBrush(Color.FromRgb(0x3B, 0x82, 0xF6)));
-        private static readonly Brush HoverFill = Frozen(new SolidColorBrush(Color.FromArgb(0x22, 0x3B, 0x82, 0xF6)));
-        private static readonly Brush MutedText = Frozen(new SolidColorBrush(Color.FromRgb(0xA8, 0xAC, 0xB4)));
-        private static readonly Pen SelectionPen = FrozenPen(new Pen(AccentBrush, 2));
-        private static readonly Pen CenterPen = FrozenPen(new Pen(AccentBrush, 1.5));
-        private static readonly Pen CrosshairPen = FrozenPen(new Pen(Frozen(new SolidColorBrush(Color.FromArgb(0x80, 0xFF, 0xFF, 0xFF))), 1)
-        {
-            DashStyle = new DashStyle(new double[] { 4, 4 }, 0),
-        });
-        private static readonly Pen WhitePen = FrozenPen(new Pen(Brushes.White, 2));
+        private static readonly IImmutableBrush DimBrush = new ImmutableSolidColorBrush(Color.FromArgb(0x8C, 0, 0, 0));
+        private static readonly IImmutableBrush LabelBrush = new ImmutableSolidColorBrush(Color.FromArgb(0xEE, 0x1F, 0x21, 0x25));
+        private static readonly IImmutableBrush AccentBrush = new ImmutableSolidColorBrush(Color.FromRgb(0x3B, 0x82, 0xF6));
+        private static readonly IImmutableBrush HoverFill = new ImmutableSolidColorBrush(Color.FromArgb(0x22, 0x3B, 0x82, 0xF6));
+        private static readonly IImmutableBrush MutedText = new ImmutableSolidColorBrush(Color.FromRgb(0xA8, 0xAC, 0xB4));
+        private static readonly IImmutableBrush ButtonHover = new ImmutableSolidColorBrush(Color.FromArgb(0xFF, 0x35, 0x38, 0x40));
+        private static readonly IBrush HandleFill = Brushes.White;
+        private static readonly IPen SelectionPen = new ImmutablePen(AccentBrush, 2);
+        private static readonly IPen CenterPen = new ImmutablePen(AccentBrush, 1.5);
+        private static readonly IPen CrosshairPen = new ImmutablePen(
+            new ImmutableSolidColorBrush(Color.FromArgb(0x80, 0xFF, 0xFF, 0xFF)), 1, new ImmutableDashStyle(new double[] { 4, 4 }, 0));
+        private static readonly IPen WhitePen = new ImmutablePen(Brushes.White, 2);
+        private static readonly IPen IconPen = new ImmutablePen(Brushes.White, 1.7 * 24 / 16, null, PenLineCap.Round, PenLineJoin.Round);
+        private static readonly Geometry CloseIcon = StreamGeometry.Parse("M6,6 L18,18 M18,6 L6,18");
 
-        private readonly BitmapSource _shot;
-        private readonly Drawing.Rectangle _virtual;
+        private static readonly Cursor CrossCursor = new Cursor(StandardCursorType.Cross);
+        private static readonly Cursor ArrowCursor = new Cursor(StandardCursorType.Arrow);
+        private static readonly Cursor HandCursor = new Cursor(StandardCursorType.Hand);
+        private static readonly Cursor SizeNwseCursor = new Cursor(StandardCursorType.TopLeftCorner);
+        private static readonly Cursor SizeNeswCursor = new Cursor(StandardCursorType.TopRightCorner);
+        private static readonly Cursor SizeNsCursor = new Cursor(StandardCursorType.SizeNorthSouth);
+        private static readonly Cursor SizeWeCursor = new Cursor(StandardCursorType.SizeWestEast);
+        private static readonly Cursor SizeAllCursor = new Cursor(StandardCursorType.SizeAll);
+
+        private readonly Bitmap _shot;
+        private readonly int _shotW, _shotH;
+        private readonly PixelRect _virtual;
         private readonly List<SnapRegion> _regions;
-        private readonly Action<Int32Rect, CaptureAction> _finish;
+        private readonly IReadOnlyList<MonitorInfo> _monitors;
+        private readonly Action<PixelRect, CaptureAction> _finish;
         private readonly bool _actionBar;
         private readonly string? _prompt;
 
         // Adjust mode (after a selection, when the action bar is enabled).
         private bool _adjusting;
-        private Int32Rect _sel;
-        private Int32Rect _adjOrig;
+        private PixelRect _sel;
+        private PixelRect _adjOrig;
         private int _adjHandle = -1;
         private bool _adjMoving;
         private int _adjStartX, _adjStartY;
         private int _hoverButton = -1;
         private readonly List<(Rect Rect, CaptureAction? Action, string Label, Geometry Icon)> _buttons = new();
-        private static readonly Brush ButtonHover = Frozen(new SolidColorBrush(Color.FromArgb(0xFF, 0x35, 0x38, 0x40)));
-        private static readonly Brush HandleFill = Brushes.White;
         private readonly Action _cancel;
         private readonly DispatcherTimer _elementTimer;
+        private readonly DispatcherTimer _flashTimer;
 
         // Snap candidates under the cursor, smallest first (elements…, window, monitor).
         private List<SnapRegion> _levels = new List<SnapRegion>();
         private int _level;
-        private IntPtr _levelsHwnd;
+        private IntPtr _levelsWindow;
         private SnapRegion? _hoverWindow;
         private int _requestId;
 
-        private Int32Rect _drag;
+        private PixelRect _drag;
         private bool _isDown;
         private bool _dragging;
         private int _downX, _downY, _curX, _curY;
         private string? _flash;
         private DateTime _flashUntil;
 
-        public OverlaySurface(BitmapSource shot, Drawing.Rectangle virtualScreen, List<SnapRegion> regions,
-            Action<Int32Rect, CaptureAction> finish, Action cancel, bool actionBar, string? prompt)
+        public OverlaySurface(Bitmap shot, PixelRect virtualScreen, List<SnapRegion> regions,
+            Action<PixelRect, CaptureAction> finish, Action cancel, bool actionBar, string? prompt)
         {
             _shot = shot;
+            _shotW = shot.PixelSize.Width;
+            _shotH = shot.PixelSize.Height;
             _virtual = virtualScreen;
             _regions = regions;
+            _monitors = PlatformServices.Current.Monitors;
             _finish = finish;
             _actionBar = actionBar;
             _prompt = prompt;
             _cancel = cancel;
             Focusable = true;
-            FocusVisualStyle = null;
-            RenderOptions.SetBitmapScalingMode(this, BitmapScalingMode.NearestNeighbor);
+            FocusAdorner = null;
+            Cursor = CrossCursor;
+            RenderOptions.SetBitmapInterpolationMode(this, BitmapInterpolationMode.None);
 
             _elementTimer = new DispatcherTimer(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(60) };
             _elementTimer.Tick += (_, _) => RequestElements();
+            _flashTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1.7) };
+            _flashTimer.Tick += (_, _) =>
+            {
+                _flashTimer.Stop();
+                InvalidateVisual();
+            };
 
-            UpdateCursor();
+            // Until the first mouse event tells us more, the cursor is where the system says it is.
+            var p = PlatformServices.Current.GetCursorPosition();
+            SetCursor(p.X - _virtual.X, p.Y - _virtual.Y);
             UpdateHover();
         }
 
-        private static T Frozen<T>(T f) where T : Freezable { f.Freeze(); return f; }
-        private static Pen FrozenPen(Pen p) { p.Freeze(); return p; }
+        /// <summary>Called when the window closes: no timer or pending lookup may touch the surface afterwards.</summary>
+        public void Stop()
+        {
+            _elementTimer.Stop();
+            _flashTimer.Stop();
+            _requestId++;
+        }
+
+        // The whole surface takes the mouse.
+        public bool HitTest(Point point) => true;
 
         // ---- coordinate helpers -------------------------------------------------
 
-        /// <summary>DIPs per screenshot pixel (the window covers the whole virtual screen).</summary>
-        private double ScaleX => ActualWidth > 0 ? ActualWidth / _shot.PixelWidth : 1;
-        private double ScaleY => ActualHeight > 0 ? ActualHeight / _shot.PixelHeight : 1;
+        /// <summary>
+        /// Units per screenshot pixel (the window covers the whole virtual screen). All the selection
+        /// maths is done in screenshot pixels; only drawing uses units, so monitors with different
+        /// scaling need no special case.
+        /// </summary>
+        private double ScaleX => Bounds.Width > 0 ? Bounds.Width / _shotW : 1;
+        private double ScaleY => Bounds.Height > 0 ? Bounds.Height / _shotH : 1;
 
-        private Rect ToDip(Int32Rect r) => new Rect(r.X * ScaleX, r.Y * ScaleY, r.Width * ScaleX, r.Height * ScaleY);
+        private Rect ToDip(PixelRect r) => new Rect(r.X * ScaleX, r.Y * ScaleY, r.Width * ScaleX, r.Height * ScaleY);
 
-        private static bool Contains(Int32Rect r, int x, int y) => x >= r.X && y >= r.Y && x < r.X + r.Width && y < r.Y + r.Height;
+        private static bool Contains(PixelRect r, int x, int y) => x >= r.X && y >= r.Y && x < r.X + r.Width && y < r.Y + r.Height;
 
-        private void UpdateCursor()
+        private void SetCursor(int x, int y)
         {
-            // Physical cursor position: exact even on mixed-DPI setups.
-            NativeMethods.GetCursorPos(out var p);
-            _curX = Math.Max(0, Math.Min(_shot.PixelWidth - 1, p.X - _virtual.X));
-            _curY = Math.Max(0, Math.Min(_shot.PixelHeight - 1, p.Y - _virtual.Y));
+            _curX = Math.Max(0, Math.Min(_shotW - 1, x));
+            _curY = Math.Max(0, Math.Min(_shotH - 1, y));
+        }
+
+        /// <summary>Pointer position in screenshot pixels: exact whatever the scaling of the window is.</summary>
+        private void UpdateCursor(PointerEventArgs e)
+        {
+            var p = e.GetPosition(this);
+            // The position is a whole pixel divided by the scaling: undo it without falling one pixel short.
+            SetCursor((int)Math.Floor(p.X / ScaleX + 0.001), (int)Math.Floor(p.Y / ScaleY + 0.001));
+        }
+
+        private MonitorInfo MonitorInfoAt(int x, int y)
+        {
+            int sx = x + _virtual.X, sy = y + _virtual.Y;
+            foreach (var m in _monitors)
+            {
+                if (Contains(m.Bounds, sx, sy)) return m;
+            }
+            foreach (var m in _monitors)
+            {
+                if (m.IsPrimary) return m;
+            }
+            return _monitors.Count > 0 ? _monitors[0] : new MonitorInfo(_virtual, _virtual, 1.0, true);
+        }
+
+        /// <summary>A screen rectangle relative to the screenshot, limited to it.</summary>
+        private PixelRect Relative(PixelRect screen)
+        {
+            var r = new PixelRect(screen.X - _virtual.X, screen.Y - _virtual.Y, screen.Width, screen.Height)
+                .Intersect(new PixelRect(0, 0, _shotW, _shotH));
+            return r.Width > 0 && r.Height > 0 ? r : new PixelRect(0, 0, _shotW, _shotH);
+        }
+
+        /// <summary>The monitor containing a screenshot pixel.</summary>
+        private PixelRect MonitorAt(int x, int y) => Relative(MonitorInfoAt(x, y).Bounds);
+
+        /// <summary>Work area (monitor minus taskbar) of the monitor containing a screenshot pixel.</summary>
+        private PixelRect WorkAreaAt(int x, int y) => Relative(MonitorInfoAt(x, y).WorkArea);
+
+        /// <summary>The primary monitor (the help banner goes there), or the whole overlay when it does not show it.</summary>
+        private PixelRect PrimaryMonitor()
+        {
+            var all = new PixelRect(0, 0, _shotW, _shotH);
+            foreach (var m in _monitors)
+            {
+                if (!m.IsPrimary) continue;
+                var r = new PixelRect(m.Bounds.X - _virtual.X, m.Bounds.Y - _virtual.Y, m.Bounds.Width, m.Bounds.Height).Intersect(all);
+                if (r.Width > 0 && r.Height > 0) return r;
+            }
+            return all;
         }
 
         private SnapRegion? FindRegion(int x, int y)
@@ -203,48 +334,53 @@ namespace ShotMark.Capture
         private List<SnapRegion> BaseLevels(SnapRegion? window)
         {
             var list = new List<SnapRegion>();
-            if (window is SnapRegion w && w.Hwnd != IntPtr.Zero) list.Add(w);
-            var monitor = ScreenCapturer.MonitorAt(_virtual, _curX, _curY);
+            if (window is SnapRegion w && w.Window != IntPtr.Zero) list.Add(w);
+            var monitor = MonitorAt(_curX, _curY);
             if (list.Count == 0 || !list[^1].Rect.Equals(monitor)) list.Add(new SnapRegion(monitor, IntPtr.Zero, "Tela"));
             return list;
         }
 
         private SnapRegion? Current => _levels.Count > 0 ? _levels[Math.Min(_level, _levels.Count - 1)] : (SnapRegion?)null;
 
-        /// <summary>Recomputes what is under the cursor; asks UI Automation for finer elements after a short pause.</summary>
+        /// <summary>Recomputes what is under the cursor; asks the platform for finer elements after a short pause.</summary>
         private void UpdateHover()
         {
             var window = FindRegion(_curX, _curY);
-            IntPtr hwnd = window?.Hwnd ?? IntPtr.Zero;
+            IntPtr handle = window?.Window ?? IntPtr.Zero;
 
             // Keep showing the current element while the cursor stays inside it (avoids flicker).
-            bool keep = Current is SnapRegion cur && hwnd == _levelsHwnd && Contains(cur.Rect, _curX, _curY);
+            bool keep = Current is SnapRegion cur && handle == _levelsWindow && Contains(cur.Rect, _curX, _curY);
             if (!keep)
             {
                 _levels = BaseLevels(window);
                 _level = 0;
-                _levelsHwnd = hwnd;
+                _levelsWindow = handle;
             }
 
             _hoverWindow = window;
             _requestId++;
             _elementTimer.Stop();
-            if (hwnd != IntPtr.Zero && AppSettings.Current.SmartDetection) _elementTimer.Start();
+            if (handle != IntPtr.Zero && AppSettings.Current.SmartDetection) _elementTimer.Start();
         }
 
         private void RequestElements()
         {
             _elementTimer.Stop();
-            if (_isDown || _hoverWindow is not SnapRegion window || window.Hwnd == IntPtr.Zero) return;
+            if (_isDown || _hoverWindow is not SnapRegion window || window.Window == IntPtr.Zero) return;
 
             int id = ++_requestId;
             int sx = _curX + _virtual.X, sy = _curY + _virtual.Y;
             var virt = _virtual;
-            Task.Run(() => ElementPicker.Chain(window.Hwnd, sx, sy, virt, window.Rect))
+            Task.Run(() => ScreenCapturer.ElementChain(window.Window, sx, sy, virt, window.Rect))
                 .ContinueWith(t =>
                 {
-                    if (t.IsFaulted) return;
-                    Dispatcher.BeginInvoke(new Action(() => ApplyElements(id, window, t.Result)));
+                    if (t.IsFaulted)
+                    {
+                        _ = t.Exception; // observed: a failed lookup just means no finer elements
+                        return;
+                    }
+                    var chain = t.Result;
+                    Dispatcher.UIThread.Post(() => ApplyElements(id, window, chain));
                 }, TaskScheduler.Default);
         }
 
@@ -256,34 +392,49 @@ namespace ShotMark.Capture
             levels.AddRange(BaseLevels(window));
             _levels = levels;
             _level = 0;
-            _levelsHwnd = window.Hwnd;
+            _levelsWindow = window.Window;
             InvalidateVisual();
         }
 
-        private static Int32Rect RectFrom(int x1, int y1, int x2, int y2)
+        private static PixelRect RectFrom(int x1, int y1, int x2, int y2)
         {
             int x = Math.Min(x1, x2), y = Math.Min(y1, y2);
-            return new Int32Rect(x, y, Math.Abs(x2 - x1) + 1, Math.Abs(y2 - y1) + 1);
+            return new PixelRect(x, y, Math.Abs(x2 - x1) + 1, Math.Abs(y2 - y1) + 1);
         }
 
         // ---- input ---------------------------------------------------------------
 
-        protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
+        protected override void OnPointerPressed(PointerPressedEventArgs e)
         {
-            UpdateCursor();
+            base.OnPointerPressed(e);
+            Focus();
+            if (e.GetCurrentPoint(this).Properties.PointerUpdateKind != PointerUpdateKind.LeftButtonPressed)
+            {
+                e.Handled = true; // the right button acts on release
+                return;
+            }
+
+            UpdateCursor(e);
             if (_adjusting && AdjustMouseDown(e)) return;
             _isDown = true;
             _dragging = false;
             _downX = _curX;
             _downY = _curY;
             _elementTimer.Stop();
-            CaptureMouse();
+            e.Pointer.Capture(this);
             e.Handled = true;
         }
 
-        protected override void OnMouseMove(MouseEventArgs e)
+        protected override void OnPointerMoved(PointerEventArgs e)
         {
-            UpdateCursor();
+            base.OnPointerMoved(e);
+            UpdateCursor(e);
+            // A second button going up while another is held arrives as a move.
+            if (e.GetCurrentPoint(this).Properties.PointerUpdateKind == PointerUpdateKind.RightButtonReleased)
+            {
+                RightButtonUp(e);
+                return;
+            }
             if (_adjusting)
             {
                 AdjustMouseMove(e);
@@ -302,23 +453,34 @@ namespace ShotMark.Capture
             InvalidateVisual();
         }
 
-        protected override void OnMouseWheel(MouseWheelEventArgs e)
+        protected override void OnPointerWheelChanged(PointerWheelEventArgs e)
         {
-            if (_adjusting || _isDown || _levels.Count < 2) return;
+            base.OnPointerWheelChanged(e);
+            if (_adjusting || _isDown || _levels.Count < 2 || e.Delta.Y == 0) return;
             _requestId++;          // a pending lookup must not undo the user's choice
             _elementTimer.Stop();
-            _level = e.Delta > 0
+            _level = e.Delta.Y > 0
                 ? Math.Min(_level + 1, _levels.Count - 1)   // wheel up: bigger
                 : Math.Max(_level - 1, 0);                   // wheel down: smaller
             InvalidateVisual();
             e.Handled = true;
         }
 
-        protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
+        protected override void OnPointerReleased(PointerReleasedEventArgs e)
         {
+            base.OnPointerReleased(e);
+            // Which button went up (InitialPressMouseButton is the one that started the gesture, not this one).
+            var kind = e.GetCurrentPoint(this).Properties.PointerUpdateKind;
+            if (kind == PointerUpdateKind.RightButtonReleased)
+            {
+                RightButtonUp(e);
+                return;
+            }
+            if (kind != PointerUpdateKind.LeftButtonReleased) return;
+
             if (_adjusting)
             {
-                if (_adjHandle >= 0 || _adjMoving) ReleaseMouseCapture();
+                if (_adjHandle >= 0 || _adjMoving) e.Pointer.Capture(null);
                 _adjHandle = -1;
                 _adjMoving = false;
                 e.Handled = true;
@@ -326,29 +488,30 @@ namespace ShotMark.Capture
             }
             if (!_isDown) return;
             _isDown = false;
-            ReleaseMouseCapture();
-            UpdateCursor();
+            e.Pointer.Capture(null);
+            UpdateCursor(e);
 
             if (_dragging)
             {
+                _dragging = false;
                 Complete(_drag);
             }
             else
             {
-                var r = Current?.Rect ?? ScreenCapturer.MonitorAt(_virtual, _curX, _curY);
+                var r = Current?.Rect ?? MonitorAt(_curX, _curY);
                 Complete(r);
             }
             e.Handled = true;
         }
 
-        protected override void OnMouseRightButtonUp(MouseButtonEventArgs e)
+        private void RightButtonUp(PointerEventArgs e)
         {
             if (_isDown)
             {
                 // Right click while dragging only cancels the drag.
                 _isDown = false;
                 _dragging = false;
-                ReleaseMouseCapture();
+                e.Pointer.Capture(null);
                 InvalidateVisual();
             }
             else
@@ -358,8 +521,28 @@ namespace ShotMark.Capture
             e.Handled = true;
         }
 
+        protected override void OnPointerCaptureLost(PointerCaptureLostEventArgs e)
+        {
+            base.OnPointerCaptureLost(e);
+            // The system took the mouse away mid-drag (another window came up): drop the drag.
+            if (_isDown)
+            {
+                _isDown = false;
+                _dragging = false;
+                InvalidateVisual();
+            }
+            _adjHandle = -1;
+            _adjMoving = false;
+        }
+
+        /// <summary>Ctrl alone (Command alone on macOS, where it plays the same role).</summary>
+        private static bool IsControl(KeyModifiers m) =>
+            m == KeyModifiers.Control || (OperatingSystem.IsMacOS() && m == KeyModifiers.Meta);
+
         protected override void OnKeyDown(KeyEventArgs e)
         {
+            base.OnKeyDown(e);
+            var mods = e.KeyModifiers;
             switch (e.Key)
             {
                 case Key.Escape:
@@ -367,30 +550,30 @@ namespace ShotMark.Capture
                     e.Handled = true;
                     break;
                 case Key.Enter:
-                    UpdateCursor();
                     if (_adjusting) _finish(_sel, CaptureAction.Edit);
-                    else Complete(ScreenCapturer.MonitorAt(_virtual, _curX, _curY));
+                    else Complete(MonitorAt(_curX, _curY));
                     e.Handled = true;
                     break;
-                case Key.C when _adjusting && Keyboard.Modifiers == ModifierKeys.Control:
+                case Key.C when _adjusting && IsControl(mods):
                     _finish(_sel, CaptureAction.Copy);
                     e.Handled = true;
                     break;
-                case Key.S when _adjusting && Keyboard.Modifiers == ModifierKeys.Control:
+                case Key.S when _adjusting && IsControl(mods):
                     _finish(_sel, CaptureAction.Save);
                     e.Handled = true;
                     break;
-                case Key.C when Keyboard.Modifiers == ModifierKeys.None:
-                    UpdateCursor();
+                case Key.C when mods == KeyModifiers.None:
                     string hex = PixelHex(_curX, _curY);
-                    try { Clipboard.SetText(hex); } catch (Exception) { /* clipboard busy */ }
+                    CopyText(hex);
                     _flash = $"Cor {hex} copiada";
                     _flashUntil = DateTime.Now.AddSeconds(1.6);
+                    _flashTimer.Stop();
+                    _flashTimer.Start();
                     InvalidateVisual();
                     e.Handled = true;
                     break;
-                case Key.A when Keyboard.Modifiers == ModifierKeys.Control:
-                    Complete(new Int32Rect(0, 0, _shot.PixelWidth, _shot.PixelHeight));
+                case Key.A when IsControl(mods):
+                    Complete(new PixelRect(0, 0, _shotW, _shotH));
                     e.Handled = true;
                     break;
                 case Key.Up:
@@ -406,10 +589,23 @@ namespace ShotMark.Capture
             }
         }
 
+        private async void CopyText(string text)
+        {
+            try
+            {
+                var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
+                if (clipboard != null) await clipboard.SetTextAsync(text);
+            }
+            catch (Exception)
+            {
+                // clipboard busy
+            }
+        }
+
         // ---- adjust mode + action bar ------------------------------------------------
 
         /// <summary>Selection done: either finish right away or let the user adjust and pick an action.</summary>
-        private void Complete(Int32Rect r)
+        private void Complete(PixelRect r)
         {
             if (!_actionBar)
             {
@@ -420,7 +616,8 @@ namespace ShotMark.Capture
             _sel = r;
             _elementTimer.Stop();
             _requestId++;
-            Cursor = Cursors.Arrow;
+            _hoverButton = -1;
+            Cursor = ArrowCursor;
             InvalidateVisual();
         }
 
@@ -456,7 +653,7 @@ namespace ShotMark.Capture
         }
 
         /// <returns>true when the click was consumed by adjust mode.</returns>
-        private bool AdjustMouseDown(MouseButtonEventArgs e)
+        private bool AdjustMouseDown(PointerPressedEventArgs e)
         {
             int b = ButtonAt(e.GetPosition(this));
             if (b >= 0)
@@ -483,27 +680,27 @@ namespace ShotMark.Capture
                 _adjOrig = _sel;
                 _adjStartX = _curX;
                 _adjStartY = _curY;
-                CaptureMouse();
+                e.Pointer.Capture(this);
                 e.Handled = true;
                 return true;
             }
 
             // Click outside: start a brand-new selection.
             _adjusting = false;
-            Cursor = Cursors.Cross;
+            Cursor = CrossCursor;
             return false;
         }
 
-        private void AdjustMouseMove(MouseEventArgs e)
+        private void AdjustMouseMove(PointerEventArgs e)
         {
-            if (e.LeftButton == MouseButtonState.Pressed && (_adjHandle >= 0 || _adjMoving))
+            if (e.GetCurrentPoint(this).Properties.IsLeftButtonPressed && (_adjHandle >= 0 || _adjMoving))
             {
                 int dx = _curX - _adjStartX, dy = _curY - _adjStartY;
                 int l = _adjOrig.X, t = _adjOrig.Y, r = _adjOrig.X + _adjOrig.Width, bt = _adjOrig.Y + _adjOrig.Height;
                 if (_adjMoving)
                 {
-                    dx = Math.Max(-l, Math.Min(_shot.PixelWidth - r, dx));
-                    dy = Math.Max(-t, Math.Min(_shot.PixelHeight - bt, dy));
+                    dx = Math.Max(-l, Math.Min(_shotW - r, dx));
+                    dy = Math.Max(-t, Math.Min(_shotH - bt, dy));
                     l += dx; r += dx; t += dy; bt += dy;
                 }
                 else
@@ -521,7 +718,7 @@ namespace ShotMark.Capture
                     }
                 }
                 int x1 = Math.Min(l, r), x2 = Math.Max(l, r), y1 = Math.Min(t, bt), y2 = Math.Max(t, bt);
-                _sel = new Int32Rect(x1, y1, Math.Max(2, x2 - x1), Math.Max(2, y2 - y1));
+                _sel = new PixelRect(x1, y1, Math.Max(2, x2 - x1), Math.Max(2, y2 - y1));
                 InvalidateVisual();
                 return;
             }
@@ -533,19 +730,21 @@ namespace ShotMark.Capture
                 InvalidateVisual();
             }
             int h = AdjustHandleAt(_curX, _curY);
-            Cursor = hover >= 0 ? Cursors.Hand
-                : h is 0 or 4 ? Cursors.SizeNWSE
-                : h is 2 or 6 ? Cursors.SizeNESW
-                : h is 1 or 5 ? Cursors.SizeNS
-                : h is 3 or 7 ? Cursors.SizeWE
-                : Contains(_sel, _curX, _curY) ? Cursors.SizeAll : Cursors.Cross;
+            Cursor = hover >= 0 ? HandCursor
+                : h is 0 or 4 ? SizeNwseCursor
+                : h is 2 or 6 ? SizeNeswCursor
+                : h is 1 or 5 ? SizeNsCursor
+                : h is 3 or 7 ? SizeWeCursor
+                : Contains(_sel, _curX, _curY) ? SizeAllCursor : CrossCursor;
         }
+
+        private static Geometry Dim(Rect full, Rect hole) =>
+            new CombinedGeometry(GeometryCombineMode.Exclude, new RectangleGeometry(full), new RectangleGeometry(hole));
 
         private void RenderAdjust(DrawingContext dc, Rect full)
         {
             var r = ToDip(_sel);
-            var dim = new CombinedGeometry(GeometryCombineMode.Exclude, new RectangleGeometry(full), new RectangleGeometry(r));
-            dc.DrawGeometry(DimBrush, null, dim);
+            dc.DrawGeometry(DimBrush, null, Dim(full, r));
             dc.DrawRectangle(null, SelectionPen, r);
 
             foreach (var hp in HandlePoints())
@@ -561,7 +760,6 @@ namespace ShotMark.Capture
             // (monitors of different sizes) and the taskbar.
             var mon = WorkAreaDip(_sel);
             const double margin = 8;
-            double ppd = VisualTreeHelper.GetDpi(this).PixelsPerDip;
             var specs = new List<(CaptureAction? Action, string Label, Geometry Icon, bool GapBefore)>
             {
                 (CaptureAction.Edit, "Editar", Icons.Pen, false),
@@ -576,7 +774,7 @@ namespace ShotMark.Capture
             const double h = 34, pad = 6, gap = 2, sep = 12;
 
             List<FormattedText?> MakeLabels(bool withText) =>
-                specs.Select(sp => !withText || sp.Label.Length == 0 ? null : MakeText(sp.Label, 12.5, Brushes.White, FontWeights.Normal, ppd)).ToList();
+                specs.Select(sp => !withText || sp.Label.Length == 0 ? null : MakeText(sp.Label, 12.5, Brushes.White, FontWeight.Normal)).ToList();
             double Measure(List<FormattedText?> t)
             {
                 double w = pad * 2;
@@ -596,7 +794,7 @@ namespace ShotMark.Capture
             double barH = h + pad * 2;
 
             const string tip = "Arraste as alças para ajustar  ·  Enter: editar  ·  Ctrl+C: copiar  ·  Esc: cancelar  ·  Para ir direto ao editor: Configurações › Geral";
-            var tipText = MakeText(tip, 11.5, MutedText, FontWeights.Normal, ppd);
+            var tipText = MakeText(tip, 11.5, MutedText, FontWeight.Normal);
             tipText.MaxTextWidth = Math.Max(60, mon.Width - margin * 2 - 16);
             tipText.MaxLineCount = 1;
             tipText.Trimming = TextTrimming.CharacterEllipsis;
@@ -622,12 +820,10 @@ namespace ShotMark.Capture
             y = Math.Max(mon.Top + margin, Math.Min(mon.Bottom - margin - barH, y));
             double x = Math.Max(mon.Left + margin, Math.Min(r.X, mon.Right - width - margin));
             var bar = new Rect(x, y, width, barH);
-            dc.DrawRoundedRectangle(LabelBrush, null, bar, 10, 10);
+            dc.DrawRectangle(LabelBrush, null, bar, 10, 10);
 
             _buttons.Clear();
             double bx = bar.X + pad;
-            var iconPen = new Pen(Brushes.White, 1.7 * 24 / 16) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round, LineJoin = PenLineJoin.Round };
-            iconPen.Freeze();
             for (int i = 0; i < specs.Count; i++)
             {
                 if (specs[i].GapBefore)
@@ -638,15 +834,14 @@ namespace ShotMark.Capture
                 double bw = 12 + 16 + (texts[i] != null ? 7 + texts[i]!.Width : 0) + 12;
                 var br = new Rect(bx, bar.Y + pad, bw, h);
                 bool primary = specs[i].Action == CaptureAction.Edit;
-                if (primary) dc.DrawRoundedRectangle(AccentBrush, null, br, 7, 7);
-                else if (i == _hoverButton) dc.DrawRoundedRectangle(ButtonHover, null, br, 7, 7);
+                if (primary) dc.DrawRectangle(AccentBrush, null, br, 7, 7);
+                else if (i == _hoverButton) dc.DrawRectangle(ButtonHover, null, br, 7, 7);
 
                 var icon = specs[i].Action == null ? CloseIcon : specs[i].Icon;
-                dc.PushTransform(new TranslateTransform(br.X + 12, br.Y + (h - 16) / 2));
-                dc.PushTransform(new ScaleTransform(16 / 24.0, 16 / 24.0));
-                dc.DrawGeometry(null, iconPen, icon);
-                dc.Pop();
-                dc.Pop();
+                using (dc.PushTransform(Matrix.CreateScale(16 / 24.0, 16 / 24.0) * Matrix.CreateTranslation(br.X + 12, br.Y + (h - 16) / 2)))
+                {
+                    dc.DrawGeometry(null, IconPen, icon);
+                }
                 if (texts[i] != null) dc.DrawText(texts[i]!, new Point(br.X + 12 + 16 + 7, br.Y + (h - texts[i]!.Height) / 2));
 
                 _buttons.Add((br, specs[i].Action, specs[i].Label, icon));
@@ -658,21 +853,21 @@ namespace ShotMark.Capture
             if (ty >= mon.Top && ty + tipH <= mon.Bottom)
             {
                 double tx = Math.Max(mon.Left + margin, Math.Min(bar.X, mon.Right - margin - tipText.Width - 16));
-                dc.DrawRoundedRectangle(LabelBrush, null, new Rect(tx, ty, tipText.Width + 16, tipH - 4), 6, 6);
+                dc.DrawRectangle(LabelBrush, null, new Rect(tx, ty, tipText.Width + 16, tipH - 4), 6, 6);
                 dc.DrawText(tipText, new Point(tx + 8, ty + 3));
             }
         }
 
-        /// <summary>Work area (without the taskbar) of the monitor holding the centre of a selection, in DIPs.</summary>
-        private Rect WorkAreaDip(Int32Rect sel)
+        /// <summary>Work area (without the taskbar) of the monitor holding the centre of a selection, in units.</summary>
+        private Rect WorkAreaDip(PixelRect sel)
         {
-            int cx = Math.Max(0, Math.Min(_shot.PixelWidth - 1, sel.X + sel.Width / 2));
-            int cy = Math.Max(0, Math.Min(_shot.PixelHeight - 1, sel.Y + sel.Height / 2));
-            return ToDip(ScreenCapturer.WorkAreaAt(_virtual, cx, cy));
+            int cx = Math.Max(0, Math.Min(_shotW - 1, sel.X + sel.Width / 2));
+            int cy = Math.Max(0, Math.Min(_shotH - 1, sel.Y + sel.Height / 2));
+            return ToDip(WorkAreaAt(cx, cy));
         }
 
         /// <summary>Size label just above the selection, or inside its top edge — always on a visible monitor.</summary>
-        private Point LabelPos(Int32Rect sel)
+        private Point LabelPos(PixelRect sel)
         {
             var r = ToDip(sel);
             var mon = WorkAreaDip(sel);
@@ -681,22 +876,14 @@ namespace ShotMark.Capture
             return new Point(x, y);
         }
 
-        private static readonly Geometry CloseIcon = Freeze(Geometry.Parse("M6,6 L18,18 M18,6 L6,18"));
-
-        private static Geometry Freeze(Geometry g)
-        {
-            g.Freeze();
-            return g;
-        }
-
         // ---- rendering -----------------------------------------------------------
 
-        protected override void OnRender(DrawingContext dc)
+        public override void Render(DrawingContext dc)
         {
-            var full = new Rect(0, 0, ActualWidth, ActualHeight);
+            var full = new Rect(0, 0, Bounds.Width, Bounds.Height);
             if (full.Width <= 0 || full.Height <= 0) return;
 
-            dc.DrawImage(_shot, full);
+            dc.DrawImage(_shot, new Rect(0, 0, _shotW, _shotH), full);
 
             if (_adjusting)
             {
@@ -704,12 +891,11 @@ namespace ShotMark.Capture
                 return;
             }
 
-            Int32Rect? sel = _dragging ? _drag : Current?.Rect;
-            if (sel is Int32Rect s)
+            PixelRect? sel = _dragging ? _drag : Current?.Rect;
+            if (sel is PixelRect s)
             {
                 var r = ToDip(s);
-                var dim = new CombinedGeometry(GeometryCombineMode.Exclude, new RectangleGeometry(full), new RectangleGeometry(r));
-                dc.DrawGeometry(DimBrush, null, dim);
+                dc.DrawGeometry(DimBrush, null, Dim(full, r));
                 if (!_dragging) dc.DrawRectangle(HoverFill, null, r);
                 dc.DrawRectangle(null, SelectionPen, r);
 
@@ -732,7 +918,7 @@ namespace ShotMark.Capture
 
             if (AppSettings.Current.ShowMagnifier)
             {
-                DrawMagnifier(dc, cursor, full);
+                DrawMagnifier(dc, cursor);
             }
             else
             {
@@ -741,10 +927,10 @@ namespace ShotMark.Capture
             DrawHelp(dc);
         }
 
-        private void DrawMagnifier(DrawingContext dc, Point cursor, Rect full)
+        private void DrawMagnifier(DrawingContext dc, Point cursor)
         {
             // Keep the magnifier on the monitor under the cursor (not just inside the virtual screen).
-            var mon = ToDip(ScreenCapturer.MonitorAt(_virtual, _curX, _curY));
+            var mon = ToDip(MonitorAt(_curX, _curY));
             double x = cursor.X + 24, y = cursor.Y + 24;
             if (x + MagnifierSize > mon.Right) x = cursor.X - 24 - MagnifierSize;
             if (y + MagnifierSize + 30 > mon.Bottom) y = cursor.Y - 24 - MagnifierSize - 30;
@@ -753,35 +939,34 @@ namespace ShotMark.Capture
             int half = MagnifierPixels / 2;
             int sx = _curX - half, sy = _curY - half;
             int cx = Math.Max(0, sx), cy = Math.Max(0, sy);
-            int cw = Math.Min(_shot.PixelWidth, sx + MagnifierPixels) - cx;
-            int ch = Math.Min(_shot.PixelHeight, sy + MagnifierPixels) - cy;
+            int cw = Math.Min(_shotW, sx + MagnifierPixels) - cx;
+            int ch = Math.Min(_shotH, sy + MagnifierPixels) - cy;
             double cell = MagnifierSize / MagnifierPixels;
 
-            var clip = new RectangleGeometry(box, 10, 10);
-            dc.PushClip(clip);
-            dc.DrawRectangle(Brushes.Black, null, box);
-            if (cw > 0 && ch > 0)
+            using (dc.PushClip(new RoundedRect(box, 10)))
             {
-                var crop = new CroppedBitmap(_shot, new Int32Rect(cx, cy, cw, ch));
-                var dest = new Rect(box.X + (cx - sx) * cell, box.Y + (cy - sy) * cell, cw * cell, ch * cell);
-                var group = new DrawingGroup();
-                RenderOptions.SetBitmapScalingMode(group, BitmapScalingMode.NearestNeighbor);
-                using (var gc = group.Open()) gc.DrawImage(crop, dest);
-                dc.DrawDrawing(group);
+                dc.DrawRectangle(Brushes.Black, null, box);
+                if (cw > 0 && ch > 0)
+                {
+                    var dest = new Rect(box.X + (cx - sx) * cell, box.Y + (cy - sy) * cell, cw * cell, ch * cell);
+                    using (dc.PushRenderOptions(new RenderOptions { BitmapInterpolationMode = BitmapInterpolationMode.None }))
+                    {
+                        dc.DrawImage(_shot, new Rect(cx, cy, cw, ch), dest);
+                    }
+                }
+                dc.DrawRectangle(null, CenterPen, new Rect(box.X + half * cell, box.Y + half * cell, cell, cell));
             }
-            dc.DrawRectangle(null, CenterPen, new Rect(box.X + half * cell, box.Y + half * cell, cell, cell));
-            dc.Pop();
-            dc.DrawRoundedRectangle(null, WhitePen, box, 10, 10);
+            dc.DrawRectangle(null, WhitePen, box, 10, 10);
 
             string info = InfoText();
             var labelAt = new Point(box.X, box.Bottom + 6);
-            DrawLabel(dc, info, labelAt);
+            var label = DrawLabel(dc, info, labelAt);
 
-            // Colour swatch of the pixel under the cursor.
+            // Colour swatch of the pixel under the cursor (after the text when that is wider than the magnifier).
             if (!_dragging && _flash == null)
             {
-                var swatch = new Rect(box.Right - 18, box.Bottom + 10, 14, 14);
-                dc.DrawRoundedRectangle(PixelBrush(_curX, _curY), WhitePen, swatch, 3, 3);
+                var swatch = new Rect(Math.Max(box.Right - 18, label.Right + 6), box.Bottom + 10, 14, 14);
+                dc.DrawRectangle(PixelBrush(_curX, _curY), WhitePen, swatch, 3, 3);
             }
         }
 
@@ -796,15 +981,15 @@ namespace ShotMark.Capture
 
         private byte[] Pixel(int x, int y)
         {
-            var px = new byte[4];
             try
             {
-                new CroppedBitmap(_shot, new Int32Rect(x, y, 1, 1)).CopyPixels(px, 4, 0);
+                var px = ImageUtil.ToBgra(_shot, new PixelRect(x, y, 1, 1));
+                if (px.Length >= 4) return px;
             }
             catch (Exception)
             {
             }
-            return px; // B, G, R, A
+            return new byte[4]; // B, G, R, A
         }
 
         private string PixelHex(int x, int y)
@@ -813,12 +998,10 @@ namespace ShotMark.Capture
             return $"#{p[2]:X2}{p[1]:X2}{p[0]:X2}";
         }
 
-        private Brush PixelBrush(int x, int y)
+        private IBrush PixelBrush(int x, int y)
         {
             var p = Pixel(x, y);
-            var b = new SolidColorBrush(Color.FromRgb(p[2], p[1], p[0]));
-            b.Freeze();
-            return b;
+            return new ImmutableSolidColorBrush(Color.FromRgb(p[2], p[1], p[0]));
         }
 
         private void DrawHelp(DrawingContext dc)
@@ -838,18 +1021,15 @@ namespace ShotMark.Capture
                 ("Esc", "cancelar"),
             };
 
-            double ppd = VisualTreeHelper.GetDpi(this).PixelsPerDip;
-            var texts = parts.Select(p => (Key: MakeText(p.Item1, 12.5, Brushes.White, FontWeights.SemiBold, ppd),
-                                           Desc: MakeText(p.Item2, 12.5, MutedText, FontWeights.Normal, ppd))).ToList();
+            var texts = parts.Select(p => (Key: MakeText(p.Item1, 12.5, Brushes.White, FontWeight.SemiBold),
+                                           Desc: MakeText(p.Item2, 12.5, MutedText, FontWeight.Normal))).ToList();
             const double gap = 22, inner = 6, padX = 16, padY = 9;
             double width = texts.Sum(t => t.Key.Width + inner + t.Desc.Width) + gap * (texts.Count - 1) + padX * 2;
             double height = texts.Max(t => t.Key.Height) + padY * 2;
 
-            var primary = System.Windows.Forms.Screen.PrimaryScreen?.Bounds ?? new Drawing.Rectangle(_virtual.X, _virtual.Y, _virtual.Width, _virtual.Height);
-            double px = (primary.X - _virtual.X) * ScaleX, pw = primary.Width * ScaleX;
-            double py = (primary.Y - _virtual.Y) * ScaleY;
-            var rect = new Rect(px + (pw - width) / 2, py + 18, width, height);
-            dc.DrawRoundedRectangle(LabelBrush, null, rect, height / 2, height / 2);
+            var primary = ToDip(PrimaryMonitor());
+            var rect = new Rect(primary.X + (primary.Width - width) / 2, primary.Y + 18, width, height);
+            dc.DrawRectangle(LabelBrush, null, rect, height / 2, height / 2);
 
             double x = rect.X + padX;
             foreach (var t in texts)
@@ -863,28 +1043,23 @@ namespace ShotMark.Capture
 
         private void DrawPrompt(DrawingContext dc, string text)
         {
-            double ppd = VisualTreeHelper.GetDpi(this).PixelsPerDip;
-            var ft = MakeText(text, 13.5, Brushes.White, FontWeights.SemiBold, ppd);
-            var primary = System.Windows.Forms.Screen.PrimaryScreen?.Bounds ?? new Drawing.Rectangle(_virtual.X, _virtual.Y, _virtual.Width, _virtual.Height);
-            double px = (primary.X - _virtual.X) * ScaleX, pw = primary.Width * ScaleX, py = (primary.Y - _virtual.Y) * ScaleY;
-            var rect = new Rect(px + (pw - ft.Width - 36) / 2, py + 18, ft.Width + 36, ft.Height + 18);
-            dc.DrawRoundedRectangle(AccentBrush, null, rect, rect.Height / 2, rect.Height / 2);
+            var ft = MakeText(text, 13.5, Brushes.White, FontWeight.SemiBold);
+            var primary = ToDip(PrimaryMonitor());
+            var rect = new Rect(primary.X + (primary.Width - ft.Width - 36) / 2, primary.Y + 18, ft.Width + 36, ft.Height + 18);
+            dc.DrawRectangle(AccentBrush, null, rect, rect.Height / 2, rect.Height / 2);
             dc.DrawText(ft, new Point(rect.X + 18, rect.Y + 9));
         }
 
-        private void DrawLabel(DrawingContext dc, string text, Point at)
+        private Rect DrawLabel(DrawingContext dc, string text, Point at)
         {
-            double ppd = VisualTreeHelper.GetDpi(this).PixelsPerDip;
-            var ft = MakeText(text, 12, Brushes.White, FontWeights.SemiBold, ppd);
+            var ft = MakeText(text, 12, Brushes.White, FontWeight.SemiBold);
             var rect = new Rect(at.X, at.Y, ft.Width + 18, ft.Height + 10);
-            dc.DrawRoundedRectangle(LabelBrush, null, rect, 6, 6);
+            dc.DrawRectangle(LabelBrush, null, rect, 6, 6);
             dc.DrawText(ft, new Point(rect.X + 9, rect.Y + 5));
+            return rect;
         }
 
-        private static FormattedText MakeText(string text, double size, Brush brush, FontWeight weight, double ppd)
-        {
-            var typeface = new Typeface(new FontFamily("Segoe UI"), FontStyles.Normal, weight, FontStretches.Normal);
-            return new FormattedText(text, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, typeface, size, brush, ppd);
-        }
+        private static FormattedText MakeText(string text, double size, IBrush brush, FontWeight weight) =>
+            new FormattedText(text, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, Fonts.Typeface("Segoe UI", weight), size, brush);
     }
 }

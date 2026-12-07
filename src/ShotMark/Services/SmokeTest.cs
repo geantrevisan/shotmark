@@ -1,0 +1,737 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Controls.Primitives;
+using Avalonia.Input;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Avalonia.Media.Imaging;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
+using ShotMark.Capture;
+using ShotMark.Core;
+using ShotMark.Platform;
+using ShotMark.UI;
+
+namespace ShotMark.Services
+{
+    /// <summary>
+    /// Self-test of the core layer, started with <c>ShotMark --smoke &lt;folder&gt; [sample.smk]</c>
+    /// (works under <c>xvfb-run -a</c>). It builds a document with one annotation of every type, renders
+    /// and exports it in every format, checks that projects round-trip, and writes pictures of the themed
+    /// controls for visual inspection. Prints "SMOKE OK" or the list of failures; the exit code is 0 or 1.
+    /// </summary>
+    public static class SmokeTest
+    {
+        public static async Task<int> RunAsync(string outDir, string? samplePath = null)
+        {
+            var failures = new List<string>();
+            void Fail(string what) => failures.Add(what);
+            void Expect(bool condition, string what)
+            {
+                if (!condition) Fail(what);
+            }
+            void Step(string name, Action action)
+            {
+                try { action(); }
+                catch (Exception ex) { Fail($"{name}: {ex.GetType().Name}: {ex.Message}"); }
+            }
+            async Task StepAsync(string name, Func<Task> action)
+            {
+                try { await action(); }
+                catch (Exception ex) { Fail($"{name}: {ex.GetType().Name}: {ex.Message}"); }
+            }
+
+            try
+            {
+                Directory.CreateDirectory(outDir);
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"SMOKE FAIL\n - não foi possível criar {outDir}: {ex.Message}");
+                return 1;
+            }
+            string Out(string name) => Path.Combine(outDir, name);
+
+            // ---- raw pixels and image operations ----------------------------------------
+            const int W = 760, H = 520;
+            Bitmap baseImage = null!;
+            Step("imagem base", () =>
+            {
+                var pixels = MakeTestPixels(W, H);
+                baseImage = ImageUtil.FromBgra(pixels, W, H);
+                Expect(baseImage.PixelSize == new PixelSize(W, H), "FromBgra: tamanho errado");
+                Expect(ImageUtil.ToBgra(baseImage).AsSpan().SequenceEqual(pixels), "FromBgra/ToBgra: os pixels opacos mudaram");
+
+                // Straight alpha must survive untouched.
+                var translucent = new byte[] { 10, 20, 30, 128, 200, 100, 50, 1, 0, 0, 0, 0, 255, 255, 255, 255 };
+                var back = ImageUtil.ToBgra(ImageUtil.FromBgra(translucent, 2, 2));
+                Expect(back.AsSpan().SequenceEqual(translucent), "FromBgra/ToBgra: os pixels translúcidos mudaram: " + string.Join(",", back));
+
+                var area = ImageUtil.ToBgra(baseImage, new PixelRect(700, 500, 200, 200));
+                Expect(area.Length == 60 * 20 * 4, "ToBgra(área): não limitou à imagem");
+                Expect(area[0] == pixels[(500 * W + 700) * 4], "ToBgra(área): pixel errado");
+
+                Expect(ImageUtil.Clamp(new PixelRect(-10, -10, 50, 50), baseImage) == new PixelRect(0, 0, 40, 40), "Clamp: canto");
+                Expect(ImageUtil.Clamp(new PixelRect(900, 10, 50, 50), baseImage).Width == 0, "Clamp: fora da imagem");
+            });
+
+            Step("operações de imagem", () =>
+            {
+                var src = ImageUtil.ToBgra(baseImage);
+                uint At(byte[] p, int w, int x, int y) => BitConverter.ToUInt32(p, (y * w + x) * 4);
+
+                var crop = ImageUtil.Crop(baseImage, new PixelRect(100, 50, 200, 120));
+                Expect(crop.PixelSize == new PixelSize(200, 120), "Crop: tamanho");
+                Expect(At(ImageUtil.ToBgra(crop), 200, 3, 7) == At(src, W, 103, 57), "Crop: pixel");
+
+                var right = ImageUtil.Rotate(baseImage, 90);
+                Expect(right.PixelSize == new PixelSize(H, W), "Rotate 90: tamanho");
+                Expect(At(ImageUtil.ToBgra(right), H, H - 1 - 20, 10) == At(src, W, 10, 20), "Rotate 90: pixel");
+                var left = ImageUtil.Rotate(baseImage, -90);
+                Expect(At(ImageUtil.ToBgra(left), H, 20, W - 1 - 10) == At(src, W, 10, 20), "Rotate -90: pixel");
+                Expect(ImageUtil.ToBgra(ImageUtil.Rotate(right, -90)).AsSpan().SequenceEqual(src), "Rotate: ida e volta");
+
+                var fh = ImageUtil.Flip(baseImage, true);
+                Expect(At(ImageUtil.ToBgra(fh), W, W - 1 - 10, 20) == At(src, W, 10, 20), "Flip horizontal: pixel");
+                var fv = ImageUtil.Flip(baseImage, false);
+                Expect(At(ImageUtil.ToBgra(fv), W, 10, H - 1 - 20) == At(src, W, 10, 20), "Flip vertical: pixel");
+
+                var small = ImageUtil.Resize(baseImage, 380, 260);
+                Expect(small.PixelSize == new PixelSize(380, 260), "Resize: tamanho");
+                Expect(ImageUtil.ToBgra(small).Length == 380 * 260 * 4, "Resize: leitura dos pixels");
+                small.Save(Out("resize.png"));
+
+                var thumb = ImageUtil.Thumbnail(baseImage, 160);
+                Expect(Math.Max(thumb.PixelSize.Width, thumb.PixelSize.Height) == 160, "Thumbnail: tamanho");
+                Expect(ReferenceEquals(ImageUtil.Thumbnail(baseImage, 4000), baseImage), "Thumbnail: imagem pequena deveria voltar igual");
+
+                var bordered = ImageUtil.AddBorder(baseImage, 12, Color.FromRgb(0xE5, 0x39, 0x35));
+                Expect(bordered.PixelSize == new PixelSize(W + 24, H + 24), "AddBorder: tamanho");
+                var bp = ImageUtil.ToBgra(bordered);
+                Expect(At(bp, W + 24, 3, 3) == 0xFFE53935, "AddBorder: cor da borda");
+                Expect(At(bp, W + 24, 12 + 10, 12 + 20) == At(src, W, 10, 20), "AddBorder: imagem deslocada");
+
+                var shadow = ImageUtil.AddShadow(baseImage, 40);
+                Expect(shadow.PixelSize == new PixelSize(W + 80, H + 80), "AddShadow: tamanho");
+                var sp = ImageUtil.ToBgra(shadow);
+                Expect(sp[3] == 0, "AddShadow: o canto deveria ser transparente");
+                Expect(At(sp, W + 80, 40 + 10, 40 + 20) == At(src, W, 10, 20), "AddShadow: imagem alterada");
+                int below = sp[((H + 40 + 8) * (W + 80) + (W + 80) / 2) * 4 + 3];
+                Expect(below > 20 && below < 130, $"AddShadow: sombra abaixo da imagem (alfa {below})");
+                ImageUtil.SaveImage(shadow, Out("shadow.png"));
+
+                var normalized = ImageUtil.Normalize(shadow, dropAlpha: true);
+                Expect(ImageUtil.ToBgra(normalized)[3] == 255, "Normalize(dropAlpha): alfa");
+
+                var blocks = ImageUtil.Downsample(baseImage, new PixelRect(0, 0, 100, 100), 10, 10);
+                Expect(blocks.PixelSize == new PixelSize(10, 10), "Downsample: tamanho");
+            });
+
+            // ---- document with every annotation type ------------------------------------
+            var doc = new CaptureDocument(baseImage);
+            Step("anotações", () => doc.Annotations.AddRange(MakeAnnotations()));
+
+            Bitmap flat = baseImage;
+            Step("flatten", () =>
+            {
+                flat = ImageUtil.Flatten(doc.Image, doc.Annotations);
+                Expect(flat.PixelSize == new PixelSize(W, H), "Flatten: tamanho");
+                ImageUtil.SaveImage(flat, Out("flatten.png"));
+                var before = ImageUtil.ToBgra(baseImage);
+                var after = ImageUtil.ToBgra(flat);
+                Expect(after.Length == before.Length, "Flatten: leitura dos pixels");
+                Expect(!after.AsSpan().SequenceEqual(before), "Flatten: nada foi desenhado");
+
+                // A hidden layer must not be drawn; a faded one must be.
+                var hidden = new RectangleAnnotation { X1 = 0, Y1 = 0, X2 = 50, Y2 = 50, Filled = true, Visible = false };
+                var onlyHidden = ImageUtil.ToBgra(ImageUtil.Flatten(baseImage, new Annotation[] { hidden }));
+                Expect(onlyHidden.AsSpan().SequenceEqual(before), "Flatten: camada oculta foi desenhada");
+                hidden.Visible = true;
+                hidden.Opacity = 0.5;
+                hidden.ColorHex = "#FF00FF00";
+                var faded = ImageUtil.ToBgra(ImageUtil.Flatten(baseImage, new Annotation[] { hidden }));
+                int g = faded[(20 * W + 20) * 4 + 1], g0 = before[(20 * W + 20) * 4 + 1];
+                Expect(Math.Abs(g - (g0 + 255) / 2) <= 3, $"Flatten: opacidade de 50 % (verde {g}, base {g0})");
+            });
+
+            Step("leitura rápida dos pixels", () =>
+            {
+                // Reading the pixels of a rendered image must not fall back to the slow PNG route.
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                for (int i = 0; i < 20; i++) ImageUtil.ToBgra(flat);
+                double ms = sw.Elapsed.TotalMilliseconds / 20;
+                Console.WriteLine($"ToBgra de {W}×{H} renderizado: {ms:0.00} ms");
+                Expect(ms < 8, $"ToBgra de imagem renderizada está lento ({ms:0.0} ms)");
+            });
+
+            Step("exportação", () =>
+            {
+                var flatPixels = ImageUtil.ToBgra(flat);
+                foreach (var name in new[] { "test.jpg", "test.bmp", "test.tif", "test.gif", "test.png" })
+                {
+                    ImageUtil.SaveImage(flat, Out(name));
+                    var loaded = ImageUtil.LoadFile(Out(name));
+                    Expect(loaded.PixelSize == flat.PixelSize, $"{name}: tamanho ao reabrir");
+                    var p = ImageUtil.ToBgra(loaded);
+                    if (name.EndsWith(".jpg") || name.EndsWith(".gif"))
+                    {
+                        // Lossy formats: the picture must still be close to the original.
+                        long diff = 0;
+                        for (int i = 0; i < p.Length; i++) diff += Math.Abs(p[i] - flatPixels[i]);
+                        double mean = (double)diff / p.Length;
+                        Expect(mean < (name.EndsWith(".gif") ? 6.0 : 4.0), $"{name}: diferença média {mean:0.00} por canal");
+                    }
+                    else
+                    {
+                        Expect(p.AsSpan().SequenceEqual(flatPixels), $"{name}: os pixels mudaram ao reabrir");
+                    }
+                }
+
+                // Transparency: PNG and TIFF keep it, the others get a white background.
+                var shadow = ImageUtil.AddShadow(ImageUtil.Crop(baseImage, new PixelRect(0, 0, 120, 80)), 20);
+                var sp = ImageUtil.ToBgra(shadow);
+                ImageUtil.SaveImage(shadow, Out("alpha.tif"));
+                Expect(ImageUtil.ToBgra(ImageUtil.LoadFile(Out("alpha.tif"))).AsSpan().SequenceEqual(sp), "alpha.tif: transparência alterada");
+                ImageUtil.SaveImage(shadow, Out("alpha.png"));
+                Expect(ImageUtil.ToBgra(ImageUtil.LoadFile(Out("alpha.png"))).AsSpan().SequenceEqual(sp), "alpha.png: transparência alterada");
+                ImageUtil.SaveImage(shadow, Out("alpha.bmp"));
+                var bmp = ImageUtil.ToBgra(ImageUtil.LoadFile(Out("alpha.bmp")));
+                Expect(bmp[0] == 255 && bmp[1] == 255 && bmp[2] == 255 && bmp[3] == 255, "alpha.bmp: o fundo deveria ser branco");
+
+                PdfWriter.WriteImage(flat, Out("test.pdf"), 92);
+                var pdf = File.ReadAllBytes(Out("test.pdf"));
+                string head = System.Text.Encoding.ASCII.GetString(pdf, 0, 8), tail = System.Text.Encoding.ASCII.GetString(pdf, pdf.Length - 6, 6);
+                Expect(head.StartsWith("%PDF-1.4") && tail.Contains("%%EOF"), "test.pdf: estrutura");
+                Expect(pdf.Length > 5000, "test.pdf: pequeno demais");
+            });
+
+            Step("GIF animado", () =>
+            {
+                var gif = new GifWriter();
+                gif.AddFrame(flat, 400);
+                gif.AddFrame(ImageUtil.ToBgra(baseImage), W, H, 400);
+                gif.AddFrame(ImageUtil.Flip(flat, true), 100);
+                gif.SetLastDelay(800);
+                Expect(gif.FrameCount == 3, "GifWriter: contagem de quadros");
+                gif.Save(Out("anim.gif"));
+                using var codec = SkiaSharp.SKCodec.Create(Out("anim.gif"));
+                Expect(codec != null && codec.FrameCount == 3, "anim.gif: deveria ter 3 quadros");
+                Expect(codec != null && codec.Info.Width == W && codec.Info.Height == H, "anim.gif: tamanho");
+                Expect(codec != null && codec.FrameInfo[2].Duration == 800 && codec.FrameInfo[0].Duration == 400, "anim.gif: duração dos quadros");
+                Expect(codec != null && codec.RepetitionCount == -1, "anim.gif: deveria repetir para sempre");
+            });
+
+            // ---- project files -----------------------------------------------------------
+            Step("projeto .smk", () =>
+            {
+                string path = Out("test.smk");
+                DocumentStore.Save(doc, path);
+                Expect(doc.FilePath == path, "Save: FilePath");
+                var loaded = DocumentStore.Load(path);
+                Expect(loaded.Id == doc.Id, "Load: Id");
+                Expect(loaded.Annotations.Count == doc.Annotations.Count, $"Load: {loaded.Annotations.Count} anotações em vez de {doc.Annotations.Count}");
+                Expect(loaded.Annotations.Select(a => a.GetType()).SequenceEqual(doc.Annotations.Select(a => a.GetType())), "Load: tipos das anotações");
+                Expect(AnnotationSerializer.Serialize(loaded.Annotations) == AnnotationSerializer.Serialize(doc.Annotations), "Load: o conteúdo das anotações mudou");
+                Expect(ImageUtil.ToBgra(loaded.Image).AsSpan().SequenceEqual(ImageUtil.ToBgra(doc.Image)), "Load: a imagem mudou");
+                var types = loaded.Annotations.Select(a => a.GetType()).Distinct().Count();
+                Expect(types == 12, $"Load: {types} tipos de anotação em vez de 12");
+
+                var preview = DocumentStore.LoadPreview(path, 160);
+                Expect(preview != null && preview.PixelSize.Width == 160, "LoadPreview: largura");
+
+                // Loading must work off the UI thread (the app opens projects in the background).
+                var background = Task.Run(() => DocumentStore.Load(path)).GetAwaiter().GetResult();
+                Expect(background.Annotations.Count == doc.Annotations.Count, "Load em segundo plano");
+
+                var again = ImageUtil.Flatten(loaded.Image, loaded.Annotations);
+                Expect(ImageUtil.ToBgra(again).AsSpan().SequenceEqual(ImageUtil.ToBgra(flat)), "Load: o desenho do projeto reaberto é diferente");
+
+                var clone = AnnotationSerializer.Clone(doc.Annotations);
+                Expect(clone.Count == doc.Annotations.Count && !ReferenceEquals(clone[0], doc.Annotations[0]), "Clone");
+            });
+
+            Step("formato da versão Windows", () =>
+            {
+                // Exactly what ShotMark 1.1.0 for Windows writes into document.json.
+                var list = AnnotationSerializer.Deserialize(LegacyJson);
+                Expect(list.Count == 12, $"JSON antigo: {list.Count} anotações em vez de 12");
+                Expect(list.Select(a => a.GetType()).Distinct().Count() == 12, "JSON antigo: tipos");
+                Expect(list[0] is ArrowAnnotation { DoubleHead: true, Curve: 12.5, X2: 200, Dashed: true, Opacity: 0.8, ColorHex: "#FF1E88E5" }, "JSON antigo: seta");
+                Expect(list.OfType<TextAnnotation>().First() is { Text: "Olá", FontFamilyName: "Segoe UI", Callout: true, TailX: 40 }, "JSON antigo: texto");
+                Expect(list.OfType<FreehandAnnotation>().First().Points.Count == 2, "JSON antigo: pontos da caneta");
+                Expect(list.OfType<StampAnnotation>().First().Kind == "star", "JSON antigo: carimbo");
+                string json = AnnotationSerializer.Serialize(list);
+                foreach (var key in new[] { "\"type\": \"arrow\"", "\"type\": \"pixelate\"", "\"colorHex\"", "\"fontFamilyName\"", "\"blockSize\"", "\"tailX\"", "\"doubleHead\"" })
+                {
+                    Expect(json.Contains(key), $"JSON: falta {key}");
+                }
+                ImageUtil.Flatten(baseImage, list).Save(Out("legacy-json.png"));
+            });
+
+            Step("geometria das anotações", () =>
+            {
+                var arrow = new ArrowAnnotation { X1 = 0, Y1 = 0, X2 = 100, Y2 = 0 };
+                Expect(arrow.HitTest(new Point(50, 3)) && !arrow.HitTest(new Point(50, 30)), "Seta: HitTest");
+                arrow.DragHandle(2, new Point(50, 20));
+                Expect(Math.Abs(Math.Abs(arrow.Curve) - 20) < 1e-6, "Seta: curva pelo ponto do meio");
+                Expect(arrow.GetBounds().Height >= 19.9, "Seta: limites com curva");
+                var rect = new RectangleAnnotation { X1 = 100, Y1 = 80, X2 = 20, Y2 = 10 };
+                Expect(rect.Area == new Rect(20, 10, 80, 70), "Retângulo: Area normalizada");
+                Expect(rect.HitTest(new Point(20, 40)) && !rect.HitTest(new Point(60, 45)), "Retângulo: só a borda responde");
+                rect.Normalize();
+                Expect(rect.X1 == 20 && rect.Y2 == 80, "Retângulo: Normalize");
+                var text = new TextAnnotation { X = 10, Y = 10, Text = "Texto de teste" };
+                var box = text.GetBox();
+                Expect(box.Width > 40 && box.Height > 15, $"Texto: medida {box.Width:0}×{box.Height:0}");
+                text.TransformPoints(p => new Point(p.X + 100, p.Y));
+                Expect(Math.Abs(text.X - 110) < 1e-6, "Texto: TransformPoints");
+                var free = new FreehandAnnotation();
+                Expect(free.GetBounds() == default, "Caneta vazia: limites");
+                var spot = new SpotlightAnnotation { X1 = 0, Y1 = 0, X2 = 100, Y2 = 100 };
+                Expect(spot.HitTest(new Point(2, 50)) && !spot.HitTest(new Point(50, 50)), "Holofote: HitTest");
+            });
+
+            // ---- settings, keys, services ------------------------------------------------
+            Step("teclas e atalhos", () =>
+            {
+                foreach (Key key in Enum.GetValues(typeof(Key)))
+                {
+                    uint vk = KeyMap.ToVirtualKey(key);
+                    if (vk != 0) Expect(KeyMap.ToVirtualKey(KeyMap.FromVirtualKey(vk)) == vk, $"KeyMap: {key}");
+                }
+                Expect(KeyMap.FromVirtualKey(0x58) == Key.X && KeyMap.ToVirtualKey(Key.Snapshot) == 0x2C, "KeyMap: X / Print Screen");
+                Expect(KeyMap.ToVirtualKey(Key.F12) == 0x7B && KeyMap.ToVirtualKey(Key.NumPad5) == 0x65 && KeyMap.ToVirtualKey(Key.OemPlus) == 0xBB, "KeyMap: F12 / NumPad5 / +");
+                Expect(new HotkeySetting(HotkeySetting.ModControl | HotkeySetting.ModShift, 0x58).ToString() == "Ctrl + Shift + X", "HotkeySetting: Ctrl + Shift + X");
+                Expect(new HotkeySetting(HotkeySetting.ModAlt, 0x2C).ToString() == "Alt + Print Screen", "HotkeySetting: Print Screen");
+                Expect(new HotkeySetting(HotkeySetting.ModWin, 0x35).ToString() == "Win + 5", "HotkeySetting: dígito");
+                Expect(new HotkeySetting().ToString() == "Nenhum", "HotkeySetting: vazio");
+                Expect(KeyMap.ToModifiers(KeyModifiers.Control | KeyModifiers.Alt) == (HotkeySetting.ModControl | HotkeySetting.ModAlt), "KeyMap: modificadores");
+                Expect(KeyMap.FromModifiers(HotkeySetting.ModShift | HotkeySetting.ModWin) == (KeyModifiers.Shift | KeyModifiers.Meta), "KeyMap: modificadores (volta)");
+            });
+
+            Step("configurações e serviços", () =>
+            {
+                var s = new AppSettings();
+                var clone = s.Clone();
+                Expect(clone.RegionHotkey.Key == 0x58 && clone.JpegQuality == 92 && clone.ExportFormat == "png", "AppSettings: Clone");
+                Expect(s.BuildFileName(new DateTime(2026, 3, 4, 5, 6, 7)) == "Captura 2026-03-04 05.06.07", "AppSettings: BuildFileName");
+                Expect(ColorUtil.ToHex(ColorUtil.Parse("#FFE53935")) == "#FFE53935" && ColorUtil.Parse("bobagem") == Colors.Red, "ColorUtil");
+                Expect(UpdateService.ParseVersion("v1.2.3-beta") == new Version(1, 2, 3) && UpdateService.ParseVersion("1.4") == new Version(1, 4, 0), "UpdateService.ParseVersion");
+                Expect(UpdateService.Format(UpdateService.CurrentVersion) == "1.1.0", $"Versão do app: {UpdateService.Format(UpdateService.CurrentVersion)}");
+                Expect(ReleaseNotes.Body.StartsWith("## "), "ReleaseNotes: CHANGELOG.md não está embutido");
+                Expect(Fonts.Resolve("Fonte Que Não Existe 123").Name == Fonts.Default.Name, "Fonts: fonte ausente deveria virar a padrão");
+                Expect(Fonts.InstalledFamilies.Count > 0, "Fonts: nenhuma fonte instalada encontrada");
+
+                var history = new EditHistory();
+                history.Push(new EditorSnapshot(baseImage, "[]"));
+                Expect(history.CanUndo && history.Undo(new EditorSnapshot(flat, "[1]"))!.AnnotationsJson == "[]" && history.CanRedo, "EditHistory");
+
+                var platform = new NullPlatform();
+                Expect(platform.Monitors.Count > 0 && platform.VirtualScreen.Width > 0, "NullPlatform: monitores");
+                Expect(!platform.CreateHotkeys().Register(HotkeySetting.ModControl, 0x58, () => { }), "NullPlatform: atalhos");
+                Expect(PlatformFactory.Create() != null && PlatformServices.Current != null, "PlatformFactory");
+            });
+
+            Step("ícone", () =>
+            {
+                AppIcon.Bitmap(256).Save(Out("icon.png"));
+                var small = ImageUtil.ToBgra(AppIcon.Bitmap(32));
+                Expect(small[3] == 0, "Ícone: o canto deveria ser transparente");
+                int c = (16 * 32 + 16) * 4;
+                Expect(small[c] > 240 && small[c + 1] > 240 && small[c + 2] > 240, "Ícone: ponto branco no centro");
+                int e = (16 * 32 + 4) * 4;
+                Expect(small[e] > 200 && small[e + 2] < 100, "Ícone: círculo azul");
+                using var ico = new MemoryStream();
+                AppIcon.WriteIco(ico, 16, 32, 256);
+                Expect(ico.Length > 500 && AppIcon.Window != null, "Ícone: .ico");
+            });
+
+            // ---- optional sample from the Windows version ---------------------------------
+            string? sample = samplePath ?? (File.Exists(Out("sample.smk")) ? Out("sample.smk") : null);
+            if (sample != null)
+            {
+                Step("documento de exemplo", () =>
+                {
+                    var s = DocumentStore.Load(sample);
+                    ImageUtil.Flatten(s.Image, s.Annotations).Save(Out("sample-flatten.png"));
+                    Console.WriteLine($"exemplo: {s.Image.PixelSize.Width}×{s.Image.PixelSize.Height}, {s.Annotations.Count} anotações ({string.Join(", ", s.Annotations.Select(a => a.TypeName))})");
+                });
+            }
+
+            // Optional: TIFF files made by other programs, each next to a PNG with the same picture (ref-*.tif + ref-*.png).
+            foreach (var tif in Directory.GetFiles(outDir, "ref-*.tif"))
+            {
+                Step(Path.GetFileName(tif), () =>
+                {
+                    var image = ImageUtil.LoadFile(tif);
+                    string png = Path.ChangeExtension(tif, ".png");
+                    if (File.Exists(png))
+                        Expect(ImageUtil.ToBgra(image).AsSpan().SequenceEqual(ImageUtil.ToBgra(ImageUtil.LoadFile(png))), $"{Path.GetFileName(tif)}: difere do PNG de referência");
+                });
+            }
+
+            // ---- themed controls (pictures to look at) -------------------------------------
+            await StepAsync("tema", async () =>
+            {
+                var window = new Window
+                {
+                    Title = "ShotMark – estilos",
+                    Icon = AppIcon.Window,
+                    Width = 980,
+                    Height = 640,
+                    FontSize = 13,
+                    Content = BuildGallery(),
+                };
+                window.Show();
+                await Settle();
+                Snapshot(window, Out("styles.png"));
+
+                // A real context menu (a popup window of its own), with a submenu, a checked and a disabled item.
+                var menu = new ContextMenu();
+                menu.Items.Add(new MenuItem { Header = "Copiar imagem", InputGesture = KeyGesture.Parse("Ctrl+Shift+C"), Icon = new Icon { Data = Icons.Copy, Size = 16 } });
+                menu.Items.Add(new MenuItem { Header = "Usar a tecla Print Screen", ToggleType = MenuItemToggleType.CheckBox, IsChecked = true });
+                menu.Items.Add(new Separator());
+                var sub = new MenuItem { Header = "Captura com atraso" };
+                sub.Items.Add(new MenuItem { Header = "3 segundos" });
+                sub.Items.Add(new MenuItem { Header = "5 segundos" });
+                menu.Items.Add(sub);
+                menu.Items.Add(new MenuItem { Header = "Redimensionar…", IsEnabled = false });
+                var host = (Control)window.Content!;
+                host.ContextMenu = menu;
+                menu.Open(host);
+                await Settle();
+                if (menu.GetVisualRoot() is TopLevel popup && !ReferenceEquals(popup, window))
+                {
+                    Expect(popup.ClientSize.Width >= 200 && popup.ClientSize.Height > 100, $"ContextMenu: tamanho {popup.ClientSize}");
+                    SnapshotVisual(popup, Out("contextmenu.png"));
+                }
+                else
+                {
+                    Fail("ContextMenu: não abriu em uma janela própria");
+                }
+                menu.Close();
+                window.Close();
+
+                var notes = new Window { Width = 560, Height = 520, Padding = new Thickness(18), Content = MarkdownView.Create(MarkdownSample + "\n" + ReleaseNotes.Body) };
+                notes.Show();
+                await Settle();
+                Snapshot(notes, Out("markdown.png"));
+                notes.Close();
+            });
+
+            await StepAsync("caixa de mensagem", async () =>
+            {
+                var desktop = Application.Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime;
+                var task = MessageBox.ShowAsync(null, "Deseja salvar as alterações antes de fechar?\n\nEste é um teste da caixa de mensagem.",
+                    "ShotMark", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
+                await Settle();
+                var box = desktop?.Windows.LastOrDefault(w => w.IsVisible);
+                Expect(box != null, "MessageBox: a janela não abriu");
+                if (box != null)
+                {
+                    Snapshot(box, Out("messagebox.png"));
+                    box.Close();
+                }
+                var result = await task;
+                Expect(result == MessageBoxResult.Cancel, $"MessageBox: fechar deveria dar Cancel, deu {result}");
+
+                var error = MessageBox.ShowAsync(null, "Não foi possível abrir o arquivo.", "ShotMark", MessageBoxButtons.Ok, MessageBoxIcon.Error);
+                await Settle();
+                var errorBox = desktop?.Windows.LastOrDefault(w => w.IsVisible);
+                if (errorBox != null)
+                {
+                    Snapshot(errorBox, Out("messagebox-error.png"));
+                    var ok = errorBox.GetLogicalDescendantsOfType<Button>().FirstOrDefault();
+                    ok?.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                }
+                Expect(await error == MessageBoxResult.Ok, "MessageBox: OK");
+            });
+
+            if (failures.Count == 0)
+            {
+                Console.WriteLine("SMOKE OK");
+                return 0;
+            }
+            Console.WriteLine("SMOKE FAIL");
+            foreach (var f in failures) Console.WriteLine(" - " + f);
+            return 1;
+        }
+
+        private static IEnumerable<T> GetLogicalDescendantsOfType<T>(this Avalonia.LogicalTree.ILogical root) where T : class
+        {
+            foreach (var child in root.LogicalChildren)
+            {
+                if (child is T match) yield return match;
+                foreach (var nested in child.GetLogicalDescendantsOfType<T>()) yield return nested;
+            }
+        }
+
+        private static async Task Settle()
+        {
+            await Task.Delay(250);
+            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+        }
+
+        private static void SnapshotVisual(TopLevel root, string path)
+        {
+            double scale = root.RenderScaling > 0 ? root.RenderScaling : 1.0;
+            var size = new PixelSize(Math.Max(1, (int)Math.Ceiling(root.ClientSize.Width * scale)), Math.Max(1, (int)Math.Ceiling(root.ClientSize.Height * scale)));
+            using var rtb = new RenderTargetBitmap(size, new Vector(96 * scale, 96 * scale));
+            rtb.Render(root);
+            rtb.Save(path);
+        }
+
+        private static void Snapshot(Window window, string path)
+        {
+            double scale = window.RenderScaling > 0 ? window.RenderScaling : 1.0;
+            var size = new PixelSize(Math.Max(1, (int)Math.Ceiling(window.ClientSize.Width * scale)), Math.Max(1, (int)Math.Ceiling(window.ClientSize.Height * scale)));
+            using var rtb = new RenderTargetBitmap(size, new Vector(96 * scale, 96 * scale));
+            rtb.Render(window);
+            rtb.Save(path);
+        }
+
+        // ---- test data -------------------------------------------------------------------
+
+        /// <summary>A gradient with a grid, colour bars and fine detail, so every effect has something to show.</summary>
+        private static byte[] MakeTestPixels(int w, int h)
+        {
+            var p = new byte[w * h * 4];
+            for (int y = 0; y < h; y++)
+            {
+                for (int x = 0; x < w; x++)
+                {
+                    int o = (y * w + x) * 4;
+                    byte r = (byte)(40 + 180 * x / w), g = (byte)(70 + 150 * y / h), b = (byte)(200 - 120 * x / w);
+                    if (x % 40 == 0 || y % 40 == 0) { r = (byte)(r + 40); g = (byte)(g + 40); b = (byte)(b + 40); }
+                    // Fine black and white detail (what pixelate and blur must destroy).
+                    if (x >= 380 && x < 740 && y >= 300 && y < 500)
+                    {
+                        bool on = ((x / 4) + (y / 4)) % 2 == 0;
+                        if ((x / 20 + y / 20) % 3 == 0) on = !on;
+                        r = g = b = on ? (byte)245 : (byte)25;
+                    }
+                    // Colour bars.
+                    if (y >= 440 && y < 500 && x >= 20 && x < 340)
+                    {
+                        int bar = (x - 20) / 40;
+                        r = (byte)((bar & 1) != 0 ? 230 : 30); g = (byte)((bar & 2) != 0 ? 230 : 30); b = (byte)((bar & 4) != 0 ? 230 : 30);
+                    }
+                    p[o] = b; p[o + 1] = g; p[o + 2] = r; p[o + 3] = 255;
+                }
+            }
+            return p;
+        }
+
+        private static List<Annotation> MakeAnnotations()
+        {
+            var list = new List<Annotation>
+            {
+                // Row 1: lines and arrows.
+                new ArrowAnnotation { X1 = 30, Y1 = 90, X2 = 150, Y2 = 30 },
+                new ArrowAnnotation { X1 = 170, Y1 = 90, X2 = 300, Y2 = 40, DoubleHead = true, Curve = 26, ColorHex = "#FF1E88E5", Thickness = 5 },
+                new ArrowAnnotation { X1 = 320, Y1 = 90, X2 = 420, Y2 = 30, Dashed = true, ColorHex = "#FF43A047", Thickness = 3 },
+                new LineAnnotation { X1 = 440, Y1 = 30, X2 = 540, Y2 = 90, Thickness = 6, ColorHex = "#FFFDD835" },
+                new LineAnnotation { X1 = 440, Y1 = 90, X2 = 540, Y2 = 30, Thickness = 3, Dashed = true, ColorHex = "#FFFFFFFF" },
+
+                // Row 2: shapes.
+                new RectangleAnnotation { X1 = 30, Y1 = 120, X2 = 150, Y2 = 200 },
+                new RectangleAnnotation { X1 = 170, Y1 = 120, X2 = 290, Y2 = 200, Dashed = true, ColorHex = "#FF1E88E5", Thickness = 3 },
+                new RectangleAnnotation { X1 = 310, Y1 = 120, X2 = 400, Y2 = 200, Filled = true, ColorHex = "#FF8E24AA", Opacity = 0.6 },
+                new EllipseAnnotation { X1 = 420, Y1 = 120, X2 = 540, Y2 = 200, ColorHex = "#FFFB8C00", Thickness = 5 },
+                new EllipseAnnotation { X1 = 560, Y1 = 120, X2 = 640, Y2 = 200, Filled = true, ColorHex = "#FF00ACC1", Dashed = true },
+
+                // Row 3: text.
+                new TextAnnotation { X = 30, Y = 220, Text = "Texto com halo", FontSize = 26 },
+                new TextAnnotation { X = 30, Y = 262, Text = "Claro, itálico", FontSize = 20, ColorHex = "#FFFFFFFF", Italic = true, Bold = false },
+                new TextAnnotation { X = 250, Y = 225, Text = "Balão com ponta", FontSize = 18, Callout = true, TailX = 330, TailY = 320, ColorHex = "#FFFDD835" },
+                new TextAnnotation { X = 250, Y = 345, Text = "Duas\nlinhas", FontSize = 16, Callout = true, TailX = 200, TailY = 400, ColorHex = "#FF1E88E5" },
+                new TextAnnotation { X = 440, Y = 225, Text = "Sem ponta", FontSize = 18, Callout = true, ColorHex = "#FF2B2E34" },
+
+                // Steps.
+                new StepAnnotation { X = 590, Y = 60, Number = 1 },
+                new StepAnnotation { X = 640, Y = 60, Number = 2, ColorHex = "#FFFDD835" },
+                new StepAnnotation { X = 700, Y = 60, Number = 12, Radius = 26, ColorHex = "#FF1E88E5" },
+
+                // Effects over the detailed area.
+                new PixelateAnnotation { X1 = 390, Y1 = 310, X2 = 490, Y2 = 390, BlockSize = 12 },
+                new BlurAnnotation { X1 = 510, Y1 = 310, X2 = 610, Y2 = 390, Strength = 10 },
+                new MagnifyAnnotation { X1 = 620, Y1 = 300, X2 = 740, Y2 = 420, Zoom = 2.5, ColorHex = "#FFFFFFFF", Thickness = 3 },
+                new SpotlightAnnotation { X1 = 15, Y1 = 15, X2 = 745, Y2 = 505, Dim = 0.35 },
+            };
+
+            // Pens.
+            var pen = new FreehandAnnotation { Thickness = 4, ColorHex = "#FFE53935" };
+            for (int i = 0; i <= 60; i++) pen.AddPoint(new Point(30 + i * 3, 330 + Math.Sin(i / 5.0) * 18));
+            list.Add(pen);
+            var marker = new FreehandAnnotation { Thickness = 5, Highlighter = true, ColorHex = "#FFFDD835" };
+            for (int i = 0; i <= 10; i++) marker.AddPoint(new Point(30 + i * 19, 385 + (i % 2)));
+            list.Add(marker);
+            var dot = new FreehandAnnotation { Thickness = 10, ColorHex = "#FFFFFFFF" };
+            dot.AddPoint(new Point(215, 420));
+            list.Add(dot);
+
+            // Stamps.
+            for (int i = 0; i < StampAnnotation.Kinds.Length; i++)
+            {
+                list.Add(new StampAnnotation { X = 420 + i * 56, Y = 455, Kind = StampAnnotation.Kinds[i], Size = 44 });
+            }
+            list.Add(new StampAnnotation { X = 705, Y = 240, Kind = "question", Size = 70 });
+            return list;
+        }
+
+        private static Control BuildGallery()
+        {
+            T Themed<T>(T control, string key) where T : StyledElement
+            {
+                control.Theme = Res.Theme(key) ?? throw new InvalidOperationException($"Tema {key} não encontrado em App.axaml");
+                return control;
+            }
+            StackPanel Row(params Control[] items)
+            {
+                var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 10) };
+                row.Children.AddRange(items);
+                return row;
+            }
+            Icon Ico(Geometry g) => new Icon { Data = g };
+
+            var column = new StackPanel { Margin = new Thickness(16) };
+            column.Children.Add(Themed(new TextBlock { Text = "Estilos" }, "PageTitle"));
+
+            var disabled = new Button { Content = "Desativado", IsEnabled = false };
+            column.Children.Add(Row(
+                new Button { Content = "Botão" },
+                Themed(new Button { Content = "Plano" }, "FlatButton"),
+                Themed(new Button { Content = Ico(Icons.Save) }, "IconButton"),
+                Themed(new Button { Content = Ico(Icons.Trash) }, "SmallIconButton"),
+                Themed(new Button { Content = "Destaque" }, "AccentButton"),
+                disabled,
+                Themed(new Border { Height = 24 }, "Divider"),
+                Themed(new TextBlock { Text = "Rótulo" }, "Label"),
+                Themed(new TextBlock { Text = "SEÇÃO" }, "SectionTitle")));
+
+            // The same controls with the pointer over them (and one pressed), to check the state styles.
+            T Hover<T>(T control, string state = ":pointerover") where T : StyledElement
+            {
+                ((IPseudoClasses)control.Classes).Set(state, true);
+                return control;
+            }
+            column.Children.Add(Row(
+                Hover(new Button { Content = "Botão" }),
+                Hover(Themed(new Button { Content = "Plano" }, "FlatButton")),
+                Hover(new Button { Content = "Fundo local", Background = Brushes.Transparent }),
+                Hover(Themed(new Button { Content = Ico(Icons.Save) }, "IconButton")),
+                Hover(Themed(new Button { Content = "Destaque" }, "AccentButton")),
+                Hover(new Button { Content = "Apertado" }, ":pressed"),
+                Hover(Themed(new RadioButton { Content = Ico(Icons.Arrow), GroupName = "h1" }, "ToolButton")),
+                Hover(Themed(new ToggleButton { Content = Ico(Icons.Eye) }, "LayerToggle")),
+                Hover(Themed(new RadioButton { Content = "JPG", GroupName = "h2" }, "Segment")),
+                Hover(Themed(new RadioButton { Content = "Captura", GroupName = "h3", Width = 110 }, "NavButton")),
+                Hover(new TextBox { Text = "Sob o ponteiro", Width = 120, Margin = new Thickness(8, 0, 0, 0) }),
+                Hover(new TextBox { Text = "Com foco", Width = 90, Margin = new Thickness(8, 0, 0, 0) }, ":focus-within")));
+
+            column.Children.Add(Row(
+                Themed(new RadioButton { Content = Ico(Icons.Select), IsChecked = true }, "ToolButton"),
+                Themed(new RadioButton { Content = Ico(Icons.Arrow) }, "ToolButton"),
+                Themed(new RadioButton { Content = Ico(Icons.Text) }, "ToolButton"),
+                Themed(new RadioButton { Content = Ico(Icons.Pixelate) }, "ToolButton"),
+                Themed(new ToggleButton { Content = Ico(Icons.Eye) }, "LayerToggle"),
+                Themed(new ToggleButton { Content = Ico(Icons.Lock), IsChecked = true }, "LayerToggle"),
+                Themed(new RadioButton { Content = "PNG", IsChecked = true, GroupName = "fmt" }, "Segment"),
+                Themed(new RadioButton { Content = "JPG", GroupName = "fmt" }, "Segment"),
+                Themed(new RadioButton { Content = "PDF", GroupName = "fmt" }, "Segment")));
+
+            column.Children.Add(Row(
+                Themed(new CheckBox { Content = "Chave ligada", IsChecked = true }, "Switch"),
+                Themed(new CheckBox { Content = "Chave desligada", Margin = new Thickness(20, 0, 0, 0) }, "Switch"),
+                new CheckBox { Content = "Marcado", IsChecked = true, Margin = new Thickness(20, 0, 0, 0) },
+                new CheckBox { Content = "Desmarcado", Margin = new Thickness(14, 0, 0, 0) },
+                new Slider { Width = 160, Minimum = 0, Maximum = 100, Value = 35, Margin = new Thickness(20, 0, 0, 0) },
+                new TextBox { Text = "Caixa de texto", Width = 150, Margin = new Thickness(20, 0, 0, 0) },
+                new TextBox { Watermark = "Pesquisar…", Width = 120, Margin = new Thickness(8, 0, 0, 0) }));
+
+            var layers = new ListBox { Width = 220, Height = 120, Background = Brushes.Transparent, BorderThickness = new Thickness(0), ItemContainerTheme = Res.Theme("LayerItem") };
+            foreach (var name in new[] { "Seta", "Retângulo", "Texto: exemplo", "Passo 1", "Pixelização", "Desfoque", "Holofote" }) layers.Items.Add(name);
+            layers.SelectedIndex = 1;
+
+            var cards = new ListBox { Height = 120, Width = 330, Background = Brushes.Transparent, BorderThickness = new Thickness(0), ItemContainerTheme = Res.Theme("CardItem") };
+            cards.ItemsPanel = new Avalonia.Controls.Templates.FuncTemplate<Panel?>(() => new StackPanel { Orientation = Orientation.Horizontal });
+            for (int i = 0; i < 6; i++)
+            {
+                var card = new StackPanel();
+                card.Children.Add(new Border { Width = 96, Height = 60, Background = Res.Brush("CanvasBg"), CornerRadius = new CornerRadius(4) });
+                card.Children.Add(new TextBlock { Text = $"0{i + 1}/03 10:2{i}", FontSize = 11, Margin = new Thickness(0, 4, 0, 0) });
+                cards.Items.Add(card);
+            }
+            cards.SelectedIndex = 0;
+
+            var nav = new StackPanel { Width = 170 };
+            nav.Children.Add(Themed(new RadioButton { Content = "Geral", IsChecked = true }, "NavButton"));
+            nav.Children.Add(Themed(new RadioButton { Content = "Captura" }, "NavButton"));
+            nav.Children.Add(Themed(new RadioButton { Content = "Atalhos" }, "NavButton"));
+
+            var scroll = new ScrollViewer { Width = 170, Height = 120, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, Background = Res.Brush("PanelBg") };
+            scroll.Content = new TextBlock { Text = string.Join("\n", Enumerable.Range(1, 30).Select(i => $"Linha {i} de um texto comprido para rolar")), Margin = new Thickness(8) };
+
+            column.Children.Add(Row(layers, cards, nav, scroll));
+
+            var cardText = new StackPanel();
+            cardText.Children.Add(Themed(new TextBlock { Text = "Abrir o editor após capturar" }, "SettingTitle"));
+            cardText.Children.Add(Themed(new TextBlock { Text = "Mostra a captura no editor para anotar, salvar ou copiar." }, "SettingDesc"));
+            var cardGrid = new DockPanel();
+            var cardSwitch = Themed(new CheckBox { IsChecked = true, VerticalAlignment = VerticalAlignment.Center }, "Switch");
+            DockPanel.SetDock(cardSwitch, Dock.Right);
+            cardGrid.Children.Add(cardSwitch);
+            cardGrid.Children.Add(cardText);
+            column.Children.Add(Themed(new Border { Child = cardGrid, Width = 560, HorizontalAlignment = HorizontalAlignment.Left }, "SettingCard"));
+
+            // A context menu's content, shown inline (popups are separate windows and are not in the picture).
+            var menu = new StackPanel { Width = 300 };
+            menu.Children.Add(new MenuItem { Header = "Copiar imagem", InputGesture = KeyGesture.Parse("Ctrl+Shift+C"), Icon = new Icon { Data = Icons.Copy, Size = 16 } });
+            menu.Children.Add(new MenuItem { Header = "Copiar como arquivo" });
+            menu.Children.Add(new Separator());
+            menu.Children.Add(new MenuItem { Header = "Redimensionar…", IsEnabled = false });
+            var menuBox = new Border
+            {
+                Background = new SolidColorBrush(Color.Parse("#26282D")), BorderBrush = new SolidColorBrush(Color.Parse("#3A3D44")),
+                BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), Padding = new Thickness(4), Child = menu,
+            };
+
+            var stock = new StackPanel { Margin = new Thickness(20, 0, 0, 0), Spacing = 8 };
+            var combo = new ComboBox { Width = 160 };
+            combo.Items.Add("PNG"); combo.Items.Add("JPEG");
+            combo.SelectedIndex = 0;
+            stock.Children.Add(combo);
+            stock.Children.Add(new ProgressBar { Width = 160, Value = 60 });
+            var tip = new ToolTip { Content = "Dica de ferramenta (Ctrl+T)" };
+            stock.Children.Add(tip);
+
+            column.Children.Add(Row(menuBox, stock));
+            return column;
+        }
+
+        private const string MarkdownSample =
+            "## Exemplo\n\nParágrafo com **negrito**, `código` e um [link](https://github.com/geantrevisan/shotmark).\n\n### Lista\n\n- Primeiro item\n- Segundo item com texto bem comprido para quebrar a linha e mostrar que o recuo do marcador continua alinhado\n\n1. Um\n2. Dois\n";
+
+        /// <summary>document.json content as written by the Windows (WPF) version: one annotation of each type.</summary>
+        private const string LegacyJson = @"[
+  { ""type"": ""arrow"", ""typeName"": ""Seta dupla"", ""doubleHead"": true, ""curve"": 12.5, ""x1"": 20, ""y1"": 30, ""x2"": 200, ""y2"": 90, ""colorHex"": ""#FF1E88E5"", ""thickness"": 4, ""visible"": true, ""locked"": false, ""name"": null, ""opacity"": 0.8, ""dashed"": true },
+  { ""type"": ""line"", ""x1"": 220, ""y1"": 30, ""x2"": 320, ""y2"": 90, ""colorHex"": ""#FFE53935"", ""thickness"": 4, ""visible"": true, ""locked"": false, ""name"": ""Minha linha"", ""opacity"": 1, ""dashed"": false },
+  { ""type"": ""rect"", ""filled"": false, ""x1"": 20, ""y1"": 110, ""x2"": 140, ""y2"": 180, ""colorHex"": ""#FFE53935"", ""thickness"": 4, ""visible"": true, ""locked"": true, ""name"": null, ""opacity"": 1, ""dashed"": false },
+  { ""type"": ""ellipse"", ""filled"": true, ""x1"": 160, ""y1"": 110, ""x2"": 260, ""y2"": 180, ""colorHex"": ""#FF43A047"", ""thickness"": 4, ""visible"": true, ""locked"": false, ""name"": null, ""opacity"": 1, ""dashed"": false },
+  { ""type"": ""pixelate"", ""blockSize"": 12, ""x1"": 400, ""y1"": 320, ""x2"": 500, ""y2"": 380, ""colorHex"": ""#FFE53935"", ""thickness"": 4, ""visible"": true, ""locked"": false, ""name"": null, ""opacity"": 1, ""dashed"": false },
+  { ""type"": ""freehand"", ""points"": [ { ""x"": 30, ""y"": 300 }, { ""x"": 120, ""y"": 340 } ], ""highlighter"": false, ""colorHex"": ""#FFE53935"", ""thickness"": 4, ""visible"": true, ""locked"": false, ""name"": null, ""opacity"": 1, ""dashed"": false },
+  { ""type"": ""text"", ""typeName"": ""Balão"", ""defaultName"": ""Balão: Olá"", ""x"": 60, ""y"": 200, ""text"": ""Olá"", ""fontSize"": 24, ""callout"": true, ""fontFamilyName"": ""Segoe UI"", ""bold"": true, ""italic"": false, ""tailX"": 40, ""tailY"": 280, ""colorHex"": ""#FFFDD835"", ""thickness"": 4, ""visible"": true, ""locked"": false, ""name"": null, ""opacity"": 1, ""dashed"": false },
+  { ""type"": ""step"", ""x"": 300, ""y"": 140, ""number"": 3, ""radius"": 18, ""colorHex"": ""#FFE53935"", ""thickness"": 4, ""visible"": true, ""locked"": false, ""name"": null, ""opacity"": 1, ""dashed"": false },
+  { ""type"": ""blur"", ""strength"": 10, ""x1"": 520, ""y1"": 320, ""x2"": 620, ""y2"": 380, ""colorHex"": ""#FFE53935"", ""thickness"": 4, ""visible"": true, ""locked"": false, ""name"": null, ""opacity"": 1, ""dashed"": false },
+  { ""type"": ""spotlight"", ""dim"": 0.6, ""x1"": 10, ""y1"": 10, ""x2"": 700, ""y2"": 480, ""colorHex"": ""#FFE53935"", ""thickness"": 4, ""visible"": true, ""locked"": false, ""name"": null, ""opacity"": 1, ""dashed"": false },
+  { ""type"": ""magnify"", ""zoom"": 2, ""x1"": 600, ""y1"": 200, ""x2"": 700, ""y2"": 300, ""colorHex"": ""#FFE53935"", ""thickness"": 4, ""visible"": true, ""locked"": false, ""name"": null, ""opacity"": 1, ""dashed"": false },
+  { ""type"": ""stamp"", ""x"": 360, ""y"": 240, ""size"": 44, ""kind"": ""star"", ""colorHex"": ""#FFE53935"", ""thickness"": 4, ""visible"": true, ""locked"": false, ""name"": null, ""opacity"": 1, ""dashed"": false }
+]";
+    }
+}

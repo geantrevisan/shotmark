@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using System.Windows.Input;
 
 namespace ShotMark.Core
 {
@@ -30,20 +29,12 @@ namespace ShotMark.Core
             if ((Modifiers & ModAlt) != 0) parts.Add("Alt");
             if ((Modifiers & ModShift) != 0) parts.Add("Shift");
             if ((Modifiers & ModWin) != 0) parts.Add("Win");
-            var key = KeyInterop.KeyFromVirtualKey((int)Key);
-            parts.Add(key switch
-            {
-                System.Windows.Input.Key.Snapshot => "Print Screen",
-                >= System.Windows.Input.Key.D0 and <= System.Windows.Input.Key.D9 => ((int)key - (int)System.Windows.Input.Key.D0).ToString(),
-                System.Windows.Input.Key.OemPlus => "+",
-                System.Windows.Input.Key.OemMinus => "-",
-                _ => key.ToString(),
-            });
+            parts.Add(KeyMap.DisplayName(Key));
             return string.Join(" + ", parts);
         }
     }
 
-    /// <summary>User preferences, stored in %AppData%\ShotMark\settings.json.</summary>
+    /// <summary>User preferences, stored in the per-user application data folder (ShotMark/settings.json).</summary>
     public sealed class AppSettings
     {
         // ---- Geral ----
@@ -107,14 +98,25 @@ namespace ShotMark.Core
         public static bool IsFirstRun { get; private set; }
 
         [JsonIgnore]
-        public static string DefaultLibraryFolder =>
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "ShotMark");
+        public static string DefaultLibraryFolder => Path.Combine(PicturesFolder, "ShotMark");
+
+        /// <summary>The user's pictures folder; on Linux it may not exist yet (then ~/Pictures is used).</summary>
+        [JsonIgnore]
+        public static string PicturesFolder
+        {
+            get
+            {
+                string pictures = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures);
+                if (!string.IsNullOrEmpty(pictures)) return pictures;
+                return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Pictures");
+            }
+        }
 
         [JsonIgnore]
         public static AppSettings Current { get; private set; } = Load();
 
         private static string FilePath => Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ShotMark", "settings.json");
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData, Environment.SpecialFolderOption.Create), "ShotMark", "settings.json");
 
         private static readonly JsonSerializerOptions Json = new JsonSerializerOptions { WriteIndented = true };
 

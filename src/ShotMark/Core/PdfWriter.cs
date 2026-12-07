@@ -3,28 +3,19 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Text;
-using System.Windows.Media;
-using System.Windows.Media.Imaging;
+using Avalonia.Media.Imaging;
 
 namespace ShotMark.Core
 {
     /// <summary>Writes a one-page PDF containing the image (JPEG-compressed), page sized to the image.</summary>
     public static class PdfWriter
     {
-        public static void WriteImage(BitmapSource image, string path, int jpegQuality = 92)
+        public static void WriteImage(Bitmap image, string path, int jpegQuality = 92)
         {
-            // JPEG has no alpha: flatten onto white first.
-            var rgb = new FormatConvertedBitmap(image, PixelFormats.Bgr24, null, 0);
-            var enc = new JpegBitmapEncoder { QualityLevel = jpegQuality };
-            enc.Frames.Add(BitmapFrame.Create(rgb));
-            byte[] jpeg;
-            using (var ms = new MemoryStream())
-            {
-                enc.Save(ms);
-                jpeg = ms.ToArray();
-            }
+            // JPEG has no alpha: the encoder flattens onto white first.
+            byte[] jpeg = ImageUtil.EncodeJpeg(image, jpegQuality);
 
-            int w = image.PixelWidth, h = image.PixelHeight;
+            int w = image.PixelSize.Width, h = image.PixelSize.Height;
             // 96 px per inch → 72 pt per inch.
             string pw = (w * 0.75).ToString("0.##", CultureInfo.InvariantCulture);
             string ph = (h * 0.75).ToString("0.##", CultureInfo.InvariantCulture);

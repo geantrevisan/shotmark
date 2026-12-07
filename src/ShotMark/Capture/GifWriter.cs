@@ -1,13 +1,15 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Windows.Media.Imaging;
+using Avalonia.Media.Imaging;
+using ShotMark.Core;
 
 namespace ShotMark.Capture
 {
     /// <summary>
-    /// Builds an animated, looping GIF. Each frame is palette-quantised by WPF's GIF encoder;
-    /// this class re-assembles the frames with per-frame delays and a NETSCAPE loop block.
+    /// Builds an animated, looping GIF. Each frame gets its own 256-colour palette (median cut) and is
+    /// LZW-compressed here; the frames are assembled with per-frame delays and a NETSCAPE loop block.
+    /// Thread-safe as long as one thread at a time uses an instance.
     /// </summary>
     public sealed class GifWriter
     {
@@ -18,20 +20,20 @@ namespace ShotMark.Capture
         public int FrameCount => _frames.Count;
 
         /// <param name="delayMs">How long this frame stays on screen.</param>
-        public void AddFrame(BitmapSource frame, int delayMs)
+        public void AddFrame(Bitmap frame, int delayMs) =>
+            AddFrame(ImageUtil.ToBgra(frame), frame.PixelSize.Width, frame.PixelSize.Height, delayMs);
+
+        /// <summary>Adds a frame from BGRA pixels (top-down, stride = width * 4; alpha is ignored).</summary>
+        public void AddFrame(byte[] bgra, int width, int height, int delayMs)
         {
-            var enc = new GifBitmapEncoder();
-            enc.Frames.Add(BitmapFrame.Create(frame));
-            byte[] gif;
-            using (var ms = new MemoryStream())
-            {
-                enc.Save(ms);
-                gif = ms.ToArray();
-            }
-            var parsed = Parse(gif);
-            _width = Math.Max(_width, parsed.Width);
-            _height = Math.Max(_height, parsed.Height);
-            _frames.Add((parsed.Palette, parsed.PaletteBits, parsed.ImageData, parsed.Width, parsed.Height, Math.Max(2, delayMs / 10)));
+            if (width < 1 || height < 1 || width > 65535 || height > 65535) throw new ArgumentException("Tamanho de quadro inválido.");
+            if (bgra.Length < (long)width * height * 4) throw new ArgumentException("Dados de imagem incompletos.", nameof(bgra));
+
+            var indices = Quantize(bgra, width, height, out var palette);
+            var data = LzwEncode(indices, 8);
+            _width = Math.Max(_width, width);
+            _height = Math.Max(_height, height);
+            _frames.Add((palette, 8, data, width, height, Math.Max(2, delayMs / 10)));
         }
 
         /// <summary>Updates the delay of the last frame (used when the next frame arrives).</summary>
@@ -45,7 +47,12 @@ namespace ShotMark.Capture
         public void Save(string path)
         {
             using var fs = File.Create(path);
-            using var w = new BinaryWriter(fs);
+            Save(fs);
+        }
+
+        public void Save(Stream stream)
+        {
+            var w = new BinaryWriter(stream);
             w.Write(new[] { (byte)'G', (byte)'I', (byte)'F', (byte)'8', (byte)'9', (byte)'a' });
             w.Write((ushort)_width);
             w.Write((ushort)_height);
@@ -76,70 +83,234 @@ namespace ShotMark.Capture
                 w.Write(f.ImageData);
             }
             w.Write((byte)0x3B);
+            w.Flush();
         }
 
-        private static (byte[] Palette, int PaletteBits, byte[] ImageData, int Width, int Height) Parse(byte[] gif)
+        /// <summary>A single, non-animated GIF image (used when exporting a capture as .gif).</summary>
+        public static byte[] EncodeStill(byte[] bgra, int width, int height)
         {
-            int pos = 6;
-            int width = gif[pos] | (gif[pos + 1] << 8);
-            int height = gif[pos + 2] | (gif[pos + 3] << 8);
-            byte packed = gif[pos + 4];
-            pos += 7;
+            var indices = Quantize(bgra, width, height, out var palette);
+            var data = LzwEncode(indices, 8);
+            using var ms = new MemoryStream();
+            var w = new BinaryWriter(ms);
+            w.Write(new[] { (byte)'G', (byte)'I', (byte)'F', (byte)'8', (byte)'9', (byte)'a' });
+            w.Write((ushort)width);
+            w.Write((ushort)height);
+            w.Write((byte)0xF7); // global colour table with 256 entries
+            w.Write((byte)0);
+            w.Write((byte)0);
+            w.Write(palette);
+            w.Write((byte)0x2C);
+            w.Write((ushort)0);
+            w.Write((ushort)0);
+            w.Write((ushort)width);
+            w.Write((ushort)height);
+            w.Write((byte)0);
+            w.Write(data);
+            w.Write((byte)0x3B);
+            w.Flush();
+            return ms.ToArray();
+        }
 
-            byte[] palette = Array.Empty<byte>();
-            int bits = 1;
-            if ((packed & 0x80) != 0)
+        // ---- colour quantisation (median cut over a 15-bit histogram) ------------------
+
+        private sealed class Box
+        {
+            public int Start, Count;      // slice of the colour list
+            public long Pixels;
+            public int Axis, Range;       // longest axis (0 = r, 1 = g, 2 = b) and its extent
+        }
+
+        private static byte[] Quantize(byte[] bgra, int width, int height, out byte[] palette)
+        {
+            const int Bins = 32768;
+            var count = new int[Bins];
+            var sumR = new long[Bins];
+            var sumG = new long[Bins];
+            var sumB = new long[Bins];
+            int n = width * height;
+
+            for (int i = 0, o = 0; i < n; i++, o += 4)
             {
-                bits = (packed & 0x07) + 1;
-                int size = 3 * (1 << bits);
-                palette = new byte[size];
-                Buffer.BlockCopy(gif, pos, palette, 0, size);
-                pos += size;
+                int b = bgra[o], g = bgra[o + 1], r = bgra[o + 2];
+                int bin = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
+                count[bin]++;
+                sumR[bin] += r; sumG[bin] += g; sumB[bin] += b;
             }
 
-            while (pos < gif.Length)
+            var colors = new List<int>(4096);
+            for (int bin = 0; bin < Bins; bin++)
             {
-                byte b = gif[pos];
-                if (b == 0x21)
+                if (count[bin] > 0) colors.Add(bin);
+            }
+            var list = colors.ToArray();
+
+            var boxes = new List<Box> { Measure(new Box { Start = 0, Count = list.Length }, list, count) };
+            while (boxes.Count < 256)
+            {
+                // Split the box that holds the most pixels spread over more than one colour.
+                Box? best = null;
+                long bestScore = 0;
+                foreach (var box in boxes)
                 {
-                    // Extension: skip label + sub-blocks.
-                    pos += 2;
-                    while (gif[pos] != 0) pos += gif[pos] + 1;
-                    pos++;
+                    if (box.Count < 2) continue;
+                    long score = box.Pixels * (box.Range + 1);
+                    if (score > bestScore) { bestScore = score; best = box; }
                 }
-                else if (b == 0x2C)
+                if (best == null) break;
+
+                int shift = best.Axis == 0 ? 10 : best.Axis == 1 ? 5 : 0;
+                Array.Sort(list, best.Start, best.Count, Comparer<int>.Create((x, y) => ((x >> shift) & 31) - ((y >> shift) & 31)));
+
+                // Cut where half of the pixels are on each side (keeping both sides non-empty).
+                long half = best.Pixels / 2, acc = 0;
+                int cut = best.Start;
+                for (int i = best.Start; i < best.Start + best.Count - 1; i++)
                 {
-                    byte ipacked = gif[pos + 9];
-                    pos += 10;
-                    if ((ipacked & 0x80) != 0)
-                    {
-                        bits = (ipacked & 0x07) + 1;
-                        int size = 3 * (1 << bits);
-                        palette = new byte[size];
-                        Buffer.BlockCopy(gif, pos, palette, 0, size);
-                        pos += size;
-                    }
-                    int start = pos;
-                    pos++; // LZW minimum code size
-                    while (gif[pos] != 0) pos += gif[pos] + 1;
-                    pos++;
-                    var data = new byte[pos - start];
-                    Buffer.BlockCopy(gif, start, data, 0, data.Length);
-                    if (palette.Length == 0)
-                    {
-                        // Should not happen with WPF's encoder; fall back to a grey ramp.
-                        bits = 8;
-                        palette = new byte[768];
-                        for (int i = 0; i < 256; i++) palette[i * 3] = palette[i * 3 + 1] = palette[i * 3 + 2] = (byte)i;
-                    }
-                    return (palette, bits, data, width, height);
+                    acc += count[list[i]];
+                    cut = i + 1;
+                    if (acc >= half) break;
                 }
-                else
+                var second = new Box { Start = cut, Count = best.Start + best.Count - cut };
+                best.Count = cut - best.Start;
+                Measure(best, list, count);
+                boxes.Add(Measure(second, list, count));
+            }
+
+            palette = new byte[768];
+            var lut = new byte[Bins];
+            for (int i = 0; i < boxes.Count; i++)
+            {
+                var box = boxes[i];
+                long r = 0, g = 0, b = 0, p = 0;
+                for (int k = box.Start; k < box.Start + box.Count; k++)
                 {
-                    break;
+                    int bin = list[k];
+                    r += sumR[bin]; g += sumG[bin]; b += sumB[bin]; p += count[bin];
+                    lut[bin] = (byte)i;
+                }
+                if (p == 0) continue;
+                palette[i * 3] = (byte)((r + p / 2) / p);
+                palette[i * 3 + 1] = (byte)((g + p / 2) / p);
+                palette[i * 3 + 2] = (byte)((b + p / 2) / p);
+            }
+
+            var indices = new byte[n];
+            for (int i = 0, o = 0; i < n; i++, o += 4)
+            {
+                indices[i] = lut[((bgra[o + 2] >> 3) << 10) | ((bgra[o + 1] >> 3) << 5) | (bgra[o] >> 3)];
+            }
+            return indices;
+        }
+
+        private static Box Measure(Box box, int[] list, int[] count)
+        {
+            int minR = 31, minG = 31, minB = 31, maxR = 0, maxG = 0, maxB = 0;
+            long pixels = 0;
+            for (int i = box.Start; i < box.Start + box.Count; i++)
+            {
+                int c = list[i];
+                int r = (c >> 10) & 31, g = (c >> 5) & 31, b = c & 31;
+                if (r < minR) minR = r;
+                if (r > maxR) maxR = r;
+                if (g < minG) minG = g;
+                if (g > maxG) maxG = g;
+                if (b < minB) minB = b;
+                if (b > maxB) maxB = b;
+                pixels += count[c];
+            }
+            int dr = maxR - minR, dg = maxG - minG, db = maxB - minB;
+            box.Pixels = pixels;
+            // Green weighs most for the eye, then red, then blue.
+            if (dg >= dr && dg >= db) { box.Axis = 1; box.Range = dg; }
+            else if (dr >= db) { box.Axis = 0; box.Range = dr; }
+            else { box.Axis = 2; box.Range = db; }
+            if (box.Count == 0) box.Range = 0;
+            return box;
+        }
+
+        // ---- LZW ----------------------------------------------------------------------
+
+        /// <summary>GIF image data: the minimum code size, the LZW stream in sub-blocks, and the block terminator.</summary>
+        private static byte[] LzwEncode(byte[] indices, int minCodeSize)
+        {
+            const int TableSize = 1 << 14, Mask = TableSize - 1;
+            var keys = new int[TableSize];
+            var values = new short[TableSize];
+            Array.Fill(keys, -1);
+
+            var output = new MemoryStream(indices.Length / 2 + 64);
+            output.WriteByte((byte)minCodeSize);
+            var block = new byte[255];
+            int blockLen = 0;
+            uint acc = 0;
+            int accBits = 0;
+
+            int clear = 1 << minCodeSize, end = clear + 1;
+            int next = end + 1, codeSize = minCodeSize + 1;
+
+            void Emit(int code)
+            {
+                acc |= (uint)code << accBits;
+                accBits += codeSize;
+                while (accBits >= 8)
+                {
+                    block[blockLen++] = (byte)acc;
+                    acc >>= 8;
+                    accBits -= 8;
+                    if (blockLen == 255)
+                    {
+                        output.WriteByte(255);
+                        output.Write(block, 0, 255);
+                        blockLen = 0;
+                    }
                 }
             }
-            throw new InvalidDataException("Quadro GIF inválido.");
+
+            Emit(clear);
+            if (indices.Length > 0)
+            {
+                int prefix = indices[0];
+                for (int i = 1; i < indices.Length; i++)
+                {
+                    int c = indices[i];
+                    int key = (prefix << 8) | c;
+                    int h = ((prefix * 31) ^ (c << 6) ^ c) & Mask;
+                    bool found = false;
+                    while (keys[h] != -1)
+                    {
+                        if (keys[h] == key) { prefix = values[h]; found = true; break; }
+                        h = (h + 1) & Mask;
+                    }
+                    if (found) continue;
+
+                    Emit(prefix);
+                    if (next < 4096)
+                    {
+                        keys[h] = key;
+                        values[h] = (short)next++;
+                        if (next > (1 << codeSize) && codeSize < 12) codeSize++;
+                    }
+                    else
+                    {
+                        Emit(clear);
+                        Array.Fill(keys, -1);
+                        next = end + 1;
+                        codeSize = minCodeSize + 1;
+                    }
+                    prefix = c;
+                }
+                Emit(prefix);
+            }
+            Emit(end);
+            if (accBits > 0) block[blockLen++] = (byte)acc;
+            if (blockLen > 0)
+            {
+                output.WriteByte((byte)blockLen);
+                output.Write(block, 0, blockLen);
+            }
+            output.WriteByte(0);
+            return output.ToArray();
         }
     }
 }
