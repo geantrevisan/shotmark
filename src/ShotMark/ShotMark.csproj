@@ -1,18 +1,21 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
+  <!-- One codebase, three systems. Building for Windows (a win-* runtime, or no runtime on a Windows host)
+       uses the Windows TFM so the Windows backend can reach WinRT (OCR) and UI Automation; anything else is plain net8.0. -->
+  <PropertyGroup>
+    <IsWindowsBuild>false</IsWindowsBuild>
+    <IsWindowsBuild Condition="'$(RuntimeIdentifier)' != '' And $(RuntimeIdentifier.StartsWith('win'))">true</IsWindowsBuild>
+    <IsWindowsBuild Condition="'$(RuntimeIdentifier)' == '' And $([MSBuild]::IsOSPlatform('Windows'))">true</IsWindowsBuild>
+    <TargetFramework Condition="'$(IsWindowsBuild)' == 'true'">net8.0-windows10.0.19041.0</TargetFramework>
+    <TargetFramework Condition="'$(IsWindowsBuild)' != 'true'">net8.0</TargetFramework>
+  </PropertyGroup>
+
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <!-- Windows 10 SDK projection is needed for the built-in OCR (Windows.Media.Ocr). -->
-    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
-    <SupportedOSPlatformVersion>10.0.17763.0</SupportedOSPlatformVersion>
-    <UseWPF>true</UseWPF>
-    <UseWindowsForms>true</UseWindowsForms>
     <ImplicitUsings>disable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <LangVersion>latest</LangVersion>
-    <ApplicationManifest>app.manifest</ApplicationManifest>
-    <!-- WFAC010 targets WinForms apps; this is a WPF app that only uses NotifyIcon, so DPI belongs in the manifest. -->
-    <NoWarn>$(NoWarn);WFAC010</NoWarn>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AssemblyName>ShotMark</AssemblyName>
     <RootNamespace>ShotMark</RootNamespace>
     <Product>ShotMark</Product>
@@ -20,11 +23,20 @@
     <Copyright>© 2026 Gean Fioramonte Trevisan</Copyright>
     <RepositoryUrl>https://github.com/geantrevisan/shotmark</RepositoryUrl>
     <Version>1.1.0</Version>
-    <ApplicationIcon>Assets\ShotMark.ico</ApplicationIcon>
     <Description>Ferramenta de captura e anotação de tela.</Description>
+    <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
+    <AvaloniaUseCompiledBindingsByDefault>false</AvaloniaUseCompiledBindingsByDefault>
+    <AvaloniaVersion>11.3.23</AvaloniaVersion>
   </PropertyGroup>
 
-  <!-- Release packaging: one self-contained ShotMark.exe (no .NET install needed on the user's PC). -->
+  <PropertyGroup Condition="'$(IsWindowsBuild)' == 'true'">
+    <SupportedOSPlatformVersion>10.0.17763.0</SupportedOSPlatformVersion>
+    <!-- Per-monitor DPI awareness lives in the manifest so captured pixels map 1:1 to the physical screen. -->
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\ShotMark.ico</ApplicationIcon>
+  </PropertyGroup>
+
+  <!-- Release packaging: one self-contained executable (no .NET install needed on the user's machine). -->
   <PropertyGroup Condition="'$(Configuration)' == 'Release' And '$(RuntimeIdentifier)' != ''">
     <SelfContained>true</SelfContained>
     <PublishSingleFile>true</PublishSingleFile>
@@ -35,7 +47,37 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <Resource Include="Assets\ShotMark.ico" />
+    <PackageReference Include="Avalonia" Version="$(AvaloniaVersion)" />
+    <PackageReference Include="Avalonia.Desktop" Version="$(AvaloniaVersion)" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="$(AvaloniaVersion)" />
+    <PackageReference Include="Avalonia.Fonts.Inter" Version="$(AvaloniaVersion)" />
+    <PackageReference Include="Avalonia.Diagnostics" Version="$(AvaloniaVersion)" Condition="'$(Configuration)' == 'Debug'" />
+  </ItemGroup>
+
+  <!-- Windows backend only: UI Automation (element detection) and System.Drawing (screen grabbing). No WPF UI is used. -->
+  <ItemGroup Condition="'$(IsWindowsBuild)' == 'true'">
+    <FrameworkReference Include="Microsoft.WindowsDesktop.App.WPF" />
+    <PackageReference Include="System.Drawing.Common" Version="8.0.34" />
+  </ItemGroup>
+
+  <!-- Each platform backend compiles only where it can run. -->
+  <ItemGroup Condition="'$(IsWindowsBuild)' == 'true'">
+    <Compile Remove="Platform\Linux\**" />
+    <Compile Remove="Platform\Mac\**" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(IsWindowsBuild)' != 'true'">
+    <Compile Remove="Platform\Windows\**" />
+  </ItemGroup>
+
+  <!-- PlatformFactory plugs a backend in as soon as its entry class exists. -->
+  <PropertyGroup>
+    <DefineConstants Condition="'$(IsWindowsBuild)' == 'true' And Exists('$(MSBuildProjectDirectory)\Platform\Windows\WindowsPlatform.cs')">$(DefineConstants);HAS_WINDOWS_BACKEND</DefineConstants>
+    <DefineConstants Condition="'$(IsWindowsBuild)' != 'true' And Exists('$(MSBuildProjectDirectory)\Platform\Linux\LinuxPlatform.cs')">$(DefineConstants);HAS_LINUX_BACKEND</DefineConstants>
+    <DefineConstants Condition="'$(IsWindowsBuild)' != 'true' And Exists('$(MSBuildProjectDirectory)\Platform\Mac\MacPlatform.cs')">$(DefineConstants);HAS_MAC_BACKEND</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <AvaloniaResource Include="Assets\**" />
     <!-- Notas de versão exibidas no app (botão Novidades). -->
     <EmbeddedResource Include="..\..\CHANGELOG.md" LogicalName="CHANGELOG.md" Link="CHANGELOG.md" />
   </ItemGroup>

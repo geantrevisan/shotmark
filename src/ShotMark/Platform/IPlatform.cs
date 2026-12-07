@@ -1,0 +1,122 @@
+using System;
+using System.Collections.Generic;
+using System.Threading.Tasks;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Media.Imaging;
+
+namespace ShotMark.Platform
+{
+    /// <summary>A rectangle the capture overlay can snap to, relative to the virtual screen's top-left corner (physical pixels).</summary>
+    public readonly record struct SnapRegion(PixelRect Rect, IntPtr Window, string Kind);
+
+    /// <summary>One monitor, in physical pixels of the virtual screen.</summary>
+    public readonly record struct MonitorInfo(PixelRect Bounds, PixelRect WorkArea, double Scale, bool IsPrimary);
+
+    public enum PrintScreenAction
+    {
+        Region,
+        ActiveWindow,
+        FullScreen,
+    }
+
+    [Flags]
+    public enum WindowTraits
+    {
+        None = 0,
+        /// <summary>Dark native title bar (Windows only; elsewhere the theme decides).</summary>
+        DarkTitleBar = 1,
+        /// <summary>Mouse input goes through the window to whatever is below.</summary>
+        ClickThrough = 2,
+        /// <summary>The window does not show up in screenshots/recordings (where the OS supports it).</summary>
+        ExcludeFromCapture = 4,
+    }
+
+    /// <summary>Global hotkeys. Modifiers are Win32 MOD_* flags and keys are Win32 virtual-key codes (see Core.KeyMap).</summary>
+    public interface IHotkeyBackend : IDisposable
+    {
+        /// <summary>Returns false when the combination is taken by another program (or unsupported).</summary>
+        bool Register(uint modifiers, uint virtualKey, Action action);
+        void UnregisterAll();
+    }
+
+    /// <summary>Receives BGRA frames (width * height * 4 bytes, top-down) and writes a video file.</summary>
+    public interface IVideoEncoder : IDisposable
+    {
+        void AddFrame(byte[] bgra, TimeSpan timestamp);
+        /// <summary>Finishes the file. After this the encoder is done.</summary>
+        void Finish();
+    }
+
+    /// <summary>
+    /// Everything that differs between Windows, Linux and macOS. All coordinates are physical screen
+    /// pixels with the origin at the top-left of the primary monitor (as on Windows).
+    /// Actions passed to the platform are always invoked on the UI thread.
+    /// </summary>
+    public interface IPlatform
+    {
+        string Name { get; }
+
+        // ---- screens & capture ----
+        /// <summary>The bounding box of all monitors.</summary>
+        PixelRect VirtualScreen { get; }
+        IReadOnlyList<MonitorInfo> Monitors { get; }
+
+        /// <summary>Grabs an area of the screen as opaque BGRA (area.Width * area.Height * 4 bytes, top-down).</summary>
+        byte[] CaptureScreen(PixelRect area, bool includeCursor);
+
+        /// <summary>Null when capturing works; otherwise what the user must do (e.g. grant Screen Recording on macOS).</summary>
+        string? CaptureProblem { get; }
+
+        // ---- windows ----
+        /// <summary>Visible top-level windows, top of the z-order first, relative to <paramref name="virtualScreen"/>. Monitors are added by the caller.</summary>
+        List<SnapRegion> GetWindowRegions(PixelRect virtualScreen);
+        IntPtr GetForegroundWindow();
+        /// <summary>The window the user means by "active window" when the foreground one is the shell/tray/our own menu.</summary>
+        IntPtr ResolveTargetWindow(IntPtr foreground);
+        /// <summary>Visible bounds of a window in screen pixels (empty when unknown).</summary>
+        PixelRect GetWindowBounds(IntPtr window);
+
+        /// <summary>
+        /// UI elements under a screen point, smallest first, ending before the window itself
+        /// (rectangles relative to the virtual screen). Empty when accessibility is unavailable.
+        /// </summary>
+        List<SnapRegion> GetElementChain(IntPtr window, int screenX, int screenY, PixelRect virtualScreen, PixelRect windowRect);
+
+        // ---- input ----
+        PixelPoint GetCursorPosition();
+        void SetCursorPosition(int x, int y);
+        /// <summary>Scrolls the wheel at the cursor; positive = content moves up (scroll down).</summary>
+        void ScrollWheel(int notchesDown);
+
+        IHotkeyBackend CreateHotkeys();
+        /// <summary>
+        /// Takes over the Print Screen key system-wide (plain / Alt / Shift). Returns null when the platform
+        /// cannot do that; the app then registers Print Screen as ordinary hotkeys.
+        /// </summary>
+        IDisposable? HookPrintScreen(Action<PrintScreenAction> onPress);
+
+        // ---- services ----
+        bool OcrAvailable { get; }
+        /// <summary>Text in the image ("" when nothing is found). Throws with a user-readable message when OCR is not installed.</summary>
+        Task<string> RecognizeTextAsync(Bitmap image);
+
+        /// <summary>MP4 (H.264) encoder for the recorder. Throws with a user-readable message when unavailable.</summary>
+        IVideoEncoder CreateVideoEncoder(string path, int width, int height, int fps);
+
+        bool IsStartupRegistered();
+        void ApplyStartup(bool enabled);
+
+        bool SetClipboardImage(Bitmap image);
+        Bitmap? GetClipboardImage();
+        /// <summary>Puts files on the clipboard so they can be pasted in a file manager / chat.</summary>
+        bool SetClipboardFiles(IReadOnlyList<string> paths);
+
+        // ---- native window tweaks (call after the window is opened) ----
+        void ApplyTraits(Window window, WindowTraits traits);
+        /// <summary>Moves/resizes a window in physical pixels, keeping it topmost when asked.</summary>
+        void SetPixelBounds(Window window, PixelRect bounds, bool topmost, bool activate);
+        /// <summary>Brings a window to the front even when another app is active.</summary>
+        void ForceForeground(Window window);
+    }
+}
