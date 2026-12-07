@@ -233,7 +233,21 @@ namespace ShotMark.Core
         {
             width = Math.Max(1, width);
             height = Math.Max(1, height);
-            return image.CreateScaledBitmap(new PixelSize(width, height), BitmapInterpolationMode.HighQuality);
+            return Scale(image, width, height);
+        }
+
+        private static Bitmap Scale(Bitmap image, int width, int height)
+        {
+            var size = new PixelSize(width, height);
+            try
+            {
+                return image.CreateScaledBitmap(size, BitmapInterpolationMode.HighQuality);
+            }
+            catch (Exception)
+            {
+                // Only plain bitmaps can be scaled directly (not the result of Flatten, for instance).
+                return Normalize(image).CreateScaledBitmap(size, BitmapInterpolationMode.HighQuality);
+            }
         }
 
         /// <summary>Surrounds the image with a solid border.</summary>
@@ -314,9 +328,7 @@ namespace ShotMark.Core
         {
             double scale = Math.Min(1.0, (double)maxSize / Math.Max(image.PixelSize.Width, image.PixelSize.Height));
             if (scale >= 1.0) return image;
-            return image.CreateScaledBitmap(
-                new PixelSize(Math.Max(1, (int)Math.Round(image.PixelSize.Width * scale)), Math.Max(1, (int)Math.Round(image.PixelSize.Height * scale))),
-                BitmapInterpolationMode.HighQuality);
+            return Scale(image, Math.Max(1, (int)Math.Round(image.PixelSize.Width * scale)), Math.Max(1, (int)Math.Round(image.PixelSize.Height * scale)));
         }
 
         /// <summary>

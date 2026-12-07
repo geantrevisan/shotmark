@@ -54,6 +54,8 @@ namespace ShotMark.Platform
         public byte[] CaptureScreen(PixelRect area, bool includeCursor) =>
             throw new PlatformNotSupportedException(CaptureProblem);
 
+        public bool SingleOverlaySpansMonitors => true;
+
         public string? CaptureProblem => "A captura de tela ainda não está disponível neste sistema.";
 
         // ---- windows ----

@@ -12,6 +12,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using ShotMark.Capture;
 using ShotMark.Core;
 using ShotMark.Platform;
@@ -157,6 +158,16 @@ namespace ShotMark.Services
                 var faded = ImageUtil.ToBgra(ImageUtil.Flatten(baseImage, new Annotation[] { hidden }));
                 int g = faded[(20 * W + 20) * 4 + 1], g0 = before[(20 * W + 20) * 4 + 1];
                 Expect(Math.Abs(g - (g0 + 255) / 2) <= 3, $"Flatten: opacidade de 50 % (verde {g}, base {g0})");
+            });
+
+            Step("leitura rápida dos pixels", () =>
+            {
+                // Reading the pixels of a rendered image must not fall back to the slow PNG route.
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                for (int i = 0; i < 20; i++) ImageUtil.ToBgra(flat);
+                double ms = sw.Elapsed.TotalMilliseconds / 20;
+                Console.WriteLine($"ToBgra de {W}×{H} renderizado: {ms:0.00} ms");
+                Expect(ms < 8, $"ToBgra de imagem renderizada está lento ({ms:0.0} ms)");
             });
 
             Step("exportação", () =>
@@ -353,6 +364,18 @@ namespace ShotMark.Services
                 });
             }
 
+            // Optional: TIFF files made by other programs, each next to a PNG with the same picture (ref-*.tif + ref-*.png).
+            foreach (var tif in Directory.GetFiles(outDir, "ref-*.tif"))
+            {
+                Step(Path.GetFileName(tif), () =>
+                {
+                    var image = ImageUtil.LoadFile(tif);
+                    string png = Path.ChangeExtension(tif, ".png");
+                    if (File.Exists(png))
+                        Expect(ImageUtil.ToBgra(image).AsSpan().SequenceEqual(ImageUtil.ToBgra(ImageUtil.LoadFile(png))), $"{Path.GetFileName(tif)}: difere do PNG de referência");
+                });
+            }
+
             // ---- themed controls (pictures to look at) -------------------------------------
             await StepAsync("tema", async () =>
             {
@@ -368,6 +391,31 @@ namespace ShotMark.Services
                 window.Show();
                 await Settle();
                 Snapshot(window, Out("styles.png"));
+
+                // A real context menu (a popup window of its own), with a submenu, a checked and a disabled item.
+                var menu = new ContextMenu();
+                menu.Items.Add(new MenuItem { Header = "Copiar imagem", InputGesture = KeyGesture.Parse("Ctrl+Shift+C"), Icon = new Icon { Data = Icons.Copy, Size = 16 } });
+                menu.Items.Add(new MenuItem { Header = "Usar a tecla Print Screen", ToggleType = MenuItemToggleType.CheckBox, IsChecked = true });
+                menu.Items.Add(new Separator());
+                var sub = new MenuItem { Header = "Captura com atraso" };
+                sub.Items.Add(new MenuItem { Header = "3 segundos" });
+                sub.Items.Add(new MenuItem { Header = "5 segundos" });
+                menu.Items.Add(sub);
+                menu.Items.Add(new MenuItem { Header = "Redimensionar…", IsEnabled = false });
+                var host = (Control)window.Content!;
+                host.ContextMenu = menu;
+                menu.Open(host);
+                await Settle();
+                if (menu.GetVisualRoot() is TopLevel popup && !ReferenceEquals(popup, window))
+                {
+                    Expect(popup.ClientSize.Width >= 200 && popup.ClientSize.Height > 100, $"ContextMenu: tamanho {popup.ClientSize}");
+                    SnapshotVisual(popup, Out("contextmenu.png"));
+                }
+                else
+                {
+                    Fail("ContextMenu: não abriu em uma janela própria");
+                }
+                menu.Close();
                 window.Close();
 
                 var notes = new Window { Width = 560, Height = 520, Padding = new Thickness(18), Content = MarkdownView.Create(MarkdownSample + "\n" + ReleaseNotes.Body) };
@@ -428,6 +476,15 @@ namespace ShotMark.Services
         {
             await Task.Delay(250);
             await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+        }
+
+        private static void SnapshotVisual(TopLevel root, string path)
+        {
+            double scale = root.RenderScaling > 0 ? root.RenderScaling : 1.0;
+            var size = new PixelSize(Math.Max(1, (int)Math.Ceiling(root.ClientSize.Width * scale)), Math.Max(1, (int)Math.Ceiling(root.ClientSize.Height * scale)));
+            using var rtb = new RenderTargetBitmap(size, new Vector(96 * scale, 96 * scale));
+            rtb.Render(root);
+            rtb.Save(path);
         }
 
         private static void Snapshot(Window window, string path)
@@ -558,6 +615,26 @@ namespace ShotMark.Services
                 Themed(new TextBlock { Text = "Rótulo" }, "Label"),
                 Themed(new TextBlock { Text = "SEÇÃO" }, "SectionTitle")));
 
+            // The same controls with the pointer over them (and one pressed), to check the state styles.
+            T Hover<T>(T control, string state = ":pointerover") where T : StyledElement
+            {
+                ((IPseudoClasses)control.Classes).Set(state, true);
+                return control;
+            }
+            column.Children.Add(Row(
+                Hover(new Button { Content = "Botão" }),
+                Hover(Themed(new Button { Content = "Plano" }, "FlatButton")),
+                Hover(new Button { Content = "Fundo local", Background = Brushes.Transparent }),
+                Hover(Themed(new Button { Content = Ico(Icons.Save) }, "IconButton")),
+                Hover(Themed(new Button { Content = "Destaque" }, "AccentButton")),
+                Hover(new Button { Content = "Apertado" }, ":pressed"),
+                Hover(Themed(new RadioButton { Content = Ico(Icons.Arrow), GroupName = "h1" }, "ToolButton")),
+                Hover(Themed(new ToggleButton { Content = Ico(Icons.Eye) }, "LayerToggle")),
+                Hover(Themed(new RadioButton { Content = "JPG", GroupName = "h2" }, "Segment")),
+                Hover(Themed(new RadioButton { Content = "Captura", GroupName = "h3", Width = 110 }, "NavButton")),
+                Hover(new TextBox { Text = "Sob o ponteiro", Width = 120, Margin = new Thickness(8, 0, 0, 0) }),
+                Hover(new TextBox { Text = "Com foco", Width = 90, Margin = new Thickness(8, 0, 0, 0) }, ":focus-within")));
+
             column.Children.Add(Row(
                 Themed(new RadioButton { Content = Ico(Icons.Select), IsChecked = true }, "ToolButton"),
                 Themed(new RadioButton { Content = Ico(Icons.Arrow) }, "ToolButton"),
@@ -643,13 +720,13 @@ namespace ShotMark.Services
 
         /// <summary>document.json content as written by the Windows (WPF) version: one annotation of each type.</summary>
         private const string LegacyJson = @"[
-  { ""type"": ""arrow"", ""doubleHead"": true, ""curve"": 12.5, ""x1"": 20, ""y1"": 30, ""x2"": 200, ""y2"": 90, ""colorHex"": ""#FF1E88E5"", ""thickness"": 4, ""visible"": true, ""locked"": false, ""name"": null, ""opacity"": 0.8, ""dashed"": true },
+  { ""type"": ""arrow"", ""typeName"": ""Seta dupla"", ""doubleHead"": true, ""curve"": 12.5, ""x1"": 20, ""y1"": 30, ""x2"": 200, ""y2"": 90, ""colorHex"": ""#FF1E88E5"", ""thickness"": 4, ""visible"": true, ""locked"": false, ""name"": null, ""opacity"": 0.8, ""dashed"": true },
   { ""type"": ""line"", ""x1"": 220, ""y1"": 30, ""x2"": 320, ""y2"": 90, ""colorHex"": ""#FFE53935"", ""thickness"": 4, ""visible"": true, ""locked"": false, ""name"": ""Minha linha"", ""opacity"": 1, ""dashed"": false },
   { ""type"": ""rect"", ""filled"": false, ""x1"": 20, ""y1"": 110, ""x2"": 140, ""y2"": 180, ""colorHex"": ""#FFE53935"", ""thickness"": 4, ""visible"": true, ""locked"": true, ""name"": null, ""opacity"": 1, ""dashed"": false },
   { ""type"": ""ellipse"", ""filled"": true, ""x1"": 160, ""y1"": 110, ""x2"": 260, ""y2"": 180, ""colorHex"": ""#FF43A047"", ""thickness"": 4, ""visible"": true, ""locked"": false, ""name"": null, ""opacity"": 1, ""dashed"": false },
   { ""type"": ""pixelate"", ""blockSize"": 12, ""x1"": 400, ""y1"": 320, ""x2"": 500, ""y2"": 380, ""colorHex"": ""#FFE53935"", ""thickness"": 4, ""visible"": true, ""locked"": false, ""name"": null, ""opacity"": 1, ""dashed"": false },
   { ""type"": ""freehand"", ""points"": [ { ""x"": 30, ""y"": 300 }, { ""x"": 120, ""y"": 340 } ], ""highlighter"": false, ""colorHex"": ""#FFE53935"", ""thickness"": 4, ""visible"": true, ""locked"": false, ""name"": null, ""opacity"": 1, ""dashed"": false },
-  { ""type"": ""text"", ""x"": 60, ""y"": 200, ""text"": ""Olá"", ""fontSize"": 24, ""callout"": true, ""fontFamilyName"": ""Segoe UI"", ""bold"": true, ""italic"": false, ""tailX"": 40, ""tailY"": 280, ""colorHex"": ""#FFFDD835"", ""thickness"": 4, ""visible"": true, ""locked"": false, ""name"": null, ""opacity"": 1, ""dashed"": false },
+  { ""type"": ""text"", ""typeName"": ""Balão"", ""defaultName"": ""Balão: Olá"", ""x"": 60, ""y"": 200, ""text"": ""Olá"", ""fontSize"": 24, ""callout"": true, ""fontFamilyName"": ""Segoe UI"", ""bold"": true, ""italic"": false, ""tailX"": 40, ""tailY"": 280, ""colorHex"": ""#FFFDD835"", ""thickness"": 4, ""visible"": true, ""locked"": false, ""name"": null, ""opacity"": 1, ""dashed"": false },
   { ""type"": ""step"", ""x"": 300, ""y"": 140, ""number"": 3, ""radius"": 18, ""colorHex"": ""#FFE53935"", ""thickness"": 4, ""visible"": true, ""locked"": false, ""name"": null, ""opacity"": 1, ""dashed"": false },
   { ""type"": ""blur"", ""strength"": 10, ""x1"": 520, ""y1"": 320, ""x2"": 620, ""y2"": 380, ""colorHex"": ""#FFE53935"", ""thickness"": 4, ""visible"": true, ""locked"": false, ""name"": null, ""opacity"": 1, ""dashed"": false },
   { ""type"": ""spotlight"", ""dim"": 0.6, ""x1"": 10, ""y1"": 10, ""x2"": 700, ""y2"": 480, ""colorHex"": ""#FFE53935"", ""thickness"": 4, ""visible"": true, ""locked"": false, ""name"": null, ""opacity"": 1, ""dashed"": false },

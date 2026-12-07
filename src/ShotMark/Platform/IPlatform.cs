@@ -62,6 +62,12 @@ namespace ShotMark.Platform
         PixelRect VirtualScreen { get; }
         IReadOnlyList<MonitorInfo> Monitors { get; }
 
+        /// <summary>
+        /// True when one borderless window can cover every monitor at once (Windows, X11). On macOS a
+        /// window belongs to a single display, so the capture overlay opens on the monitor under the cursor.
+        /// </summary>
+        bool SingleOverlaySpansMonitors { get; }
+
         /// <summary>Grabs an area of the screen as opaque BGRA (area.Width * area.Height * 4 bytes, top-down).</summary>
         byte[] CaptureScreen(PixelRect area, bool includeCursor);
 

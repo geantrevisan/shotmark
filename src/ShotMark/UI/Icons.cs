@@ -93,6 +93,7 @@ namespace ShotMark.UI
 
         static Icon()
         {
+            ForegroundProperty.OverrideDefaultValue<Icon>(Brushes.White);
             AffectsRender<Icon>(DataProperty, SizeProperty, StrokeWidthProperty, ForegroundProperty);
             AffectsMeasure<Icon>(SizeProperty);
         }
