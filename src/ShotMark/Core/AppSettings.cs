@@ -98,14 +98,25 @@ namespace ShotMark.Core
         public static bool IsFirstRun { get; private set; }
 
         [JsonIgnore]
-        public static string DefaultLibraryFolder =>
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "ShotMark");
+        public static string DefaultLibraryFolder => Path.Combine(PicturesFolder, "ShotMark");
+
+        /// <summary>The user's pictures folder; on Linux it may not exist yet (then ~/Pictures is used).</summary>
+        [JsonIgnore]
+        public static string PicturesFolder
+        {
+            get
+            {
+                string pictures = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures);
+                if (!string.IsNullOrEmpty(pictures)) return pictures;
+                return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Pictures");
+            }
+        }
 
         [JsonIgnore]
         public static AppSettings Current { get; private set; } = Load();
 
         private static string FilePath => Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ShotMark", "settings.json");
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData, Environment.SpecialFolderOption.Create), "ShotMark", "settings.json");
 
         private static readonly JsonSerializerOptions Json = new JsonSerializerOptions { WriteIndented = true };
 

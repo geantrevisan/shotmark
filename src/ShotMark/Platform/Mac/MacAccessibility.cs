@@ -36,7 +36,7 @@ namespace ShotMark.Platform.Mac
         }
 
         private static string PromptMarker => Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ShotMark", "accessibility-prompted");
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData, Environment.SpecialFolderOption.Create), "ShotMark", "accessibility-prompted");
 
         /// <summary>
         /// Shows the system dialog that adds ShotMark to Privacy › Accessibility. Done a single time

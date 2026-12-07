@@ -314,7 +314,7 @@ namespace ShotMark.Capture
         {
             try
             {
-                string dir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ShotMark", "logs");
+                string dir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.Create), "ShotMark", "logs");
                 System.IO.Directory.CreateDirectory(dir);
                 string stamp = DateTime.Now.ToString("HHmmss");
                 foreach (var (data, name) in new[] { (a, "anterior"), (b, "seguinte") })
