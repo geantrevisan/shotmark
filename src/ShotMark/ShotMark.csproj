@@ -22,7 +22,7 @@
     <Authors>Gean Fioramonte Trevisan</Authors>
     <Copyright>© 2026 Gean Fioramonte Trevisan</Copyright>
     <RepositoryUrl>https://github.com/geantrevisan/shotmark</RepositoryUrl>
-    <Version>1.1.0</Version>
+    <Version>1.2.0</Version>
     <Description>Ferramenta de captura e anotação de tela.</Description>
     <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
     <AvaloniaUseCompiledBindingsByDefault>false</AvaloniaUseCompiledBindingsByDefault>

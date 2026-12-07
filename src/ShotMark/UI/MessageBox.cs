@@ -163,7 +163,12 @@ namespace ShotMark.UI
                     _ = window.Clipboard?.SetTextAsync(text ?? "");
                 }
             };
-            window.Opened += (_, _) => first?.Focus();
+            window.Opened += (_, _) =>
+            {
+                // Some window managers leave the keyboard on the owner of a modal dialog.
+                if (owner != null) window.Activate();
+                first?.Focus();
+            };
 
             var done = new TaskCompletionSource<MessageBoxResult>();
             window.Closed += (_, _) => done.TrySetResult(result == MessageBoxResult.None ? dismiss : result);

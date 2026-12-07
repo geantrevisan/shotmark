@@ -73,7 +73,8 @@ namespace ShotMark.UI
             var monitors = PlatformServices.Current.Monitors;
             foreach (var m in monitors)
             {
-                if (m.Bounds.Contains(p)) return m;
+                // Not PixelRect.Contains: that one also accepts the right and bottom edges, which belong to the next monitor.
+                if (m.Bounds.ContainsExclusive(p)) return m;
             }
             foreach (var m in monitors)
             {
