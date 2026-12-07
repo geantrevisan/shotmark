@@ -54,10 +54,9 @@
     <PackageReference Include="Avalonia.Diagnostics" Version="$(AvaloniaVersion)" Condition="'$(Configuration)' == 'Debug'" />
   </ItemGroup>
 
-  <!-- Windows backend only: UI Automation (element detection) and System.Drawing (screen grabbing). No WPF UI is used. -->
+  <!-- Windows backend only: UI Automation (element detection). No WPF UI is used. -->
   <ItemGroup Condition="'$(IsWindowsBuild)' == 'true'">
     <FrameworkReference Include="Microsoft.WindowsDesktop.App.WPF" />
-    <PackageReference Include="System.Drawing.Common" Version="8.0.34" />
   </ItemGroup>
 
   <!-- Each platform backend compiles only where it can run. -->
