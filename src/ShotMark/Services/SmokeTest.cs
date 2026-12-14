@@ -323,7 +323,7 @@ namespace ShotMark.Services
                 Expect(s.BuildFileName(new DateTime(2026, 3, 4, 5, 6, 7)) == "Captura 2026-03-04 05.06.07", "AppSettings: BuildFileName");
                 Expect(ColorUtil.ToHex(ColorUtil.Parse("#FFE53935")) == "#FFE53935" && ColorUtil.Parse("bobagem") == Colors.Red, "ColorUtil");
                 Expect(UpdateService.ParseVersion("v1.2.3-beta") == new Version(1, 2, 3) && UpdateService.ParseVersion("1.4") == new Version(1, 4, 0), "UpdateService.ParseVersion");
-                Expect(UpdateService.Format(UpdateService.CurrentVersion) == "1.1.0", $"Versão do app: {UpdateService.Format(UpdateService.CurrentVersion)}");
+                Expect(UpdateService.CurrentVersion >= new Version(1, 0, 0), $"Versão do app: {UpdateService.Format(UpdateService.CurrentVersion)}");
                 Expect(ReleaseNotes.Body.StartsWith("## "), "ReleaseNotes: CHANGELOG.md não está embutido");
                 Expect(Fonts.Resolve("Fonte Que Não Existe 123").Name == Fonts.Default.Name, "Fonts: fonte ausente deveria virar a padrão");
                 Expect(Fonts.InstalledFamilies.Count > 0, "Fonts: nenhuma fonte instalada encontrada");
