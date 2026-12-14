@@ -1,9 +1,9 @@
 using System.Collections.Generic;
-using System.Windows.Media.Imaging;
+using Avalonia.Media.Imaging;
 
 namespace ShotMark.Core
 {
-    public sealed record EditorSnapshot(BitmapSource Image, string AnnotationsJson);
+    public sealed record EditorSnapshot(Bitmap Image, string AnnotationsJson);
 
     /// <summary>Undo/redo stacks of whole-document snapshots (annotations are small, images are shared).</summary>
     public sealed class EditHistory

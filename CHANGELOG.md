@@ -8,6 +8,18 @@
   Formato: "## x.y.z — data", seguido de seções "### …" e itens "- …".
 -->
 
+## 1.2.0 — 14/12/2026
+
+### Novidades
+- **ShotMark no Linux e no macOS:** o app agora roda em Windows, Linux e macOS com a mesma interface. A captura, os atalhos globais, o OCR e a gravação usam os recursos nativos de cada sistema.
+- **Linux:** captura de região, janela, elemento e tela inteira no X11, com atalhos globais (incluindo Print Screen) e detecção de botões e campos (AT-SPI). No Wayland a captura funciona pelo portal do sistema; como o Wayland não permite atalhos globais, crie um atalho para `ShotMark --capture`. O OCR usa o `tesseract` e a gravação em MP4 usa o `ffmpeg`, se estiverem instalados.
+- **macOS:** captura com CoreGraphics, detecção de elementos pela Acessibilidade, OCR do próprio macOS (Vision) e atalhos globais. A tecla **F13** faz o papel do Print Screen. Na primeira vez, o macOS pede as permissões de **Gravação de Tela** e **Acessibilidade**.
+- **Downloads novos:** pacotes `.tar.gz` para Linux (x64 e arm64, com `install.sh`) e `.zip` com o `ShotMark.app` para macOS (Apple Silicon e Intel). A atualização automática também funciona nesses pacotes.
+- **Linha de comando:** `ShotMark --capture`, `--window` e `--fullscreen` pedem uma captura para o ShotMark que já estiver aberto, útil para criar atalhos no sistema.
+
+### Mudanças
+- A interface foi migrada para o Avalonia. A aparência continua a mesma, mas no Windows vale conferir atalhos, gravação e captura em monitores com escalas diferentes; se algo estiver estranho, o log fica em `%LocalAppData%\ShotMark\logs`.
+
 ## 1.1.0 — 19/10/2026
 
 ### Novidades

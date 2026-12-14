@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=ShotMark
+GenericName=Captura de tela
+Comment=Ferramenta de captura e anotação de tela
+Exec=@EXEC@
+Icon=shotmark
+Terminal=false
+Categories=Graphics;Utility;
+StartupWMClass=ShotMark
+Actions=capture;
+
+[Desktop Action capture]
+Name=Capturar região
+Exec=@EXEC@ --capture

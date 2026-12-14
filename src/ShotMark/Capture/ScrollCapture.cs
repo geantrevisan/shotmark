@@ -2,12 +2,11 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
-using System.Windows.Media;
-using System.Windows.Media.Imaging;
-using ShotMark.Native;
+using Avalonia;
+using Avalonia.Media.Imaging;
+using ShotMark.Core;
+using ShotMark.Platform;
 using ShotMark.Services;
-using Drawing = System.Drawing;
-using DrawingImaging = System.Drawing.Imaging;
 
 namespace ShotMark.Capture
 {
@@ -29,13 +28,14 @@ namespace ShotMark.Capture
         private const int EdgeScan = 28;       // right-edge columns checked for a scrollbar
         private const int MinMatchRows = 24;
 
-        public static async Task<BitmapSource?> RunAsync(Drawing.Rectangle area, CancellationToken token, IProgress<string>? progress = null)
+        public static async Task<Bitmap?> RunAsync(PixelRect area, CancellationToken token, IProgress<string>? progress = null)
         {
             int w = area.Width, h = area.Height;
             if (w < 48 || h < 80) return null;
 
-            NativeMethods.GetCursorPos(out var oldCursor);
-            NativeMethods.SetCursorPos(area.Right - Math.Min(10, w / 8), area.Y + h / 2);
+            var platform = PlatformServices.Current;
+            var oldCursor = platform.GetCursorPosition();
+            platform.SetCursorPosition(area.Right - Math.Min(10, w / 8), area.Y + h / 2);
             await Task.Delay(150);
 
             var rows = new List<byte[]>();
@@ -57,7 +57,7 @@ namespace ShotMark.Capture
                 {
                     // Scroll less than a full screen so every step overlaps the previous one.
                     int notches = Math.Max(1, Math.Min(5, (int)(h * 0.45 / 125)));
-                    NativeMethods.mouse_event(NativeMethods.MOUSEEVENTF_WHEEL, 0, 0, -120 * notches, IntPtr.Zero);
+                    platform.ScrollWheel(notches);
 
                     byte[] next = await GrabSettledAsync(area, prev);
                     ulong[] hn = RowHashes(next, w, h);
@@ -124,7 +124,7 @@ namespace ShotMark.Capture
             }
             finally
             {
-                NativeMethods.SetCursorPos(oldCursor.X, oldCursor.Y);
+                platform.SetCursorPosition(oldCursor.X, oldCursor.Y);
             }
 
             // Fixed footer goes once, at the very end.
@@ -144,13 +144,11 @@ namespace ShotMark.Capture
             int stride = outW * 4;
             var pixels = new byte[stride * height];
             for (int y = 0; y < height; y++) Buffer.BlockCopy(rows[y], 0, pixels, y * stride, stride);
-            var result = BitmapSource.Create(outW, height, 96, 96, PixelFormats.Bgr32, null, pixels, stride);
-            result.Freeze();
-            return result;
+            return ImageUtil.FromBgra(pixels, outW, height);
         }
 
         /// <summary>Grabs until two consecutive frames are identical (scroll animation and lazy images done).</summary>
-        private static async Task<byte[]> GrabSettledAsync(Drawing.Rectangle area, byte[]? before)
+        private static async Task<byte[]> GrabSettledAsync(PixelRect area, byte[]? before)
         {
             await Task.Delay(before == null ? 0 : 120);
             byte[] a = Grab(area);
@@ -170,26 +168,12 @@ namespace ShotMark.Capture
             return a.AsSpan().SequenceEqual(b);
         }
 
-        private static byte[] Grab(Drawing.Rectangle area)
+        /// <summary>One frame of the area: BGRA rows, top-down, alpha always 255.</summary>
+        private static byte[] Grab(PixelRect area)
         {
-            using var bmp = new Drawing.Bitmap(area.Width, area.Height, DrawingImaging.PixelFormat.Format32bppRgb);
-            using (var g = Drawing.Graphics.FromImage(bmp))
-            {
-                g.CopyFromScreen(area.Left, area.Top, 0, 0, area.Size, Drawing.CopyPixelOperation.SourceCopy);
-            }
-            int stride = area.Width * 4;
-            var bytes = new byte[stride * area.Height];
-            var data = bmp.LockBits(new Drawing.Rectangle(0, 0, area.Width, area.Height), DrawingImaging.ImageLockMode.ReadOnly, DrawingImaging.PixelFormat.Format32bppRgb);
-            try
-            {
-                for (int y = 0; y < area.Height; y++)
-                    System.Runtime.InteropServices.Marshal.Copy(data.Scan0 + y * data.Stride, bytes, y * stride, stride);
-            }
-            finally
-            {
-                bmp.UnlockBits(data);
-            }
-            for (int i = 3; i < bytes.Length; i += 4) bytes[i] = 255;
+            byte[] bytes = PlatformServices.Current.CaptureScreen(area, false);
+            if (bytes.Length != area.Width * 4 * area.Height)
+                throw new InvalidOperationException("A captura de tela devolveu um quadro de tamanho inesperado.");
             return bytes;
         }
 
@@ -330,16 +314,13 @@ namespace ShotMark.Capture
         {
             try
             {
-                string dir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ShotMark", "logs");
+                string dir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.Create), "ShotMark", "logs");
                 System.IO.Directory.CreateDirectory(dir);
                 string stamp = DateTime.Now.ToString("HHmmss");
                 foreach (var (data, name) in new[] { (a, "anterior"), (b, "seguinte") })
                 {
-                    var bmp = BitmapSource.Create(w, h, 96, 96, PixelFormats.Bgr32, null, data, w * 4);
-                    var enc = new PngBitmapEncoder();
-                    enc.Frames.Add(BitmapFrame.Create(bmp));
-                    using var fs = System.IO.File.Create(System.IO.Path.Combine(dir, $"rolagem-{stamp}-{name}.png"));
-                    enc.Save(fs);
+                    using var bmp = ImageUtil.FromBgra(data, w, h);
+                    System.IO.File.WriteAllBytes(System.IO.Path.Combine(dir, $"rolagem-{stamp}-{name}.png"), ImageUtil.EncodePng(bmp));
                 }
             }
             catch (Exception)

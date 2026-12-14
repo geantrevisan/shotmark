@@ -5,6 +5,7 @@ using System.IO.Compression;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -30,7 +31,11 @@ namespace ShotMark.Services
         public string Notes { get; }
         public string PageUrl { get; }
 
-        /// <summary>The file to download for this installation (setup .exe or portable .zip); null if the release has none.</summary>
+        /// <summary>
+        /// The file to download for this installation (Windows: setup .exe or portable .zip; Linux: .tar.gz;
+        /// macOS: .zip with ShotMark.app). Null when the release has none or this copy cannot update itself,
+        /// in which case the user is sent to the release page.
+        /// </summary>
         public string? AssetName { get; set; }
         public string? AssetUrl { get; set; }
         public long AssetSize { get; set; }
@@ -44,9 +49,13 @@ namespace ShotMark.Services
 
     /// <summary>
     /// Checks the GitHub releases of ShotMark and updates the app in place:
-    ///  - installed with the setup program → downloads ShotMark-Setup-x.y.z.exe and runs it silently
+    ///  - Windows, installed with the setup program → downloads ShotMark-Setup-x.y.z.exe and runs it silently
     ///    (the installer reopens ShotMark when it finishes);
-    ///  - portable copy → downloads the ZIP, and a small script swaps the files once ShotMark has closed.
+    ///  - Windows, portable copy → downloads the ZIP, and a small script swaps the files once ShotMark has closed;
+    ///  - Linux → downloads ShotMark-x.y.z-linux-x64.tar.gz (or arm64) and a script copies it over the app folder;
+    ///  - macOS → downloads ShotMark-x.y.z-macos-arm64.zip (or x64) and a script replaces ShotMark.app.
+    /// A copy that cannot be replaced (system package, read-only folder, not inside an .app bundle) gets no
+    /// download: the update window then opens the release page.
     /// Downloads are verified against SHA256SUMS.txt when the release includes it.
     /// </summary>
     public static class UpdateService
@@ -75,7 +84,51 @@ namespace ShotMark.Services
         public static string Format(Version v) => $"{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}";
 
         /// <summary>True when ShotMark was installed with the setup program (Inno Setup leaves its uninstaller next to the exe).</summary>
-        public static bool IsInstalledCopy => File.Exists(Path.Combine(AppContext.BaseDirectory, "unins000.exe"));
+        public static bool IsInstalledCopy => OperatingSystem.IsWindows() && File.Exists(Path.Combine(AppContext.BaseDirectory, "unins000.exe"));
+
+        private static string AppDir => AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar);
+
+        /// <summary>macOS: the ShotMark.app folder this process runs from (…/ShotMark.app/Contents/MacOS/ShotMark), or null.</summary>
+        public static string? MacBundlePath
+        {
+            get
+            {
+                if (!OperatingSystem.IsMacOS()) return null;
+                var macOs = new DirectoryInfo(AppDir);
+                var contents = macOs.Parent;
+                var bundle = contents?.Parent;
+                if (bundle == null || contents == null) return null;
+                if (!macOs.Name.Equals("MacOS", StringComparison.Ordinal) || !contents.Name.Equals("Contents", StringComparison.Ordinal)) return null;
+                return bundle.Name.EndsWith(".app", StringComparison.OrdinalIgnoreCase) ? bundle.FullName : null;
+            }
+        }
+
+        /// <summary>True when this copy can replace its own files (otherwise updates go through the release page).</summary>
+        public static bool CanSelfUpdate
+        {
+            get
+            {
+                if (OperatingSystem.IsWindows()) return true; // the setup elevates by itself; a portable copy is checked when installing
+                if (OperatingSystem.IsMacOS())
+                {
+                    string? bundle = MacBundlePath;
+                    return bundle != null && CanWrite(bundle) && CanWrite(Path.GetDirectoryName(bundle)!);
+                }
+                return OperatingSystem.IsLinux() && CanWrite(AppDir);
+            }
+        }
+
+        /// <summary>The release file for this system and processor (a regular expression on the asset name), or null.</summary>
+        private static string? AssetPattern(bool installed)
+        {
+            string arch = RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "arm64" : "x64";
+            if (OperatingSystem.IsWindows())
+                return installed ? @"^ShotMark-Setup-.*\.exe$" : @"^ShotMark-.*-win-x64-portable\.zip$";
+            if (!CanSelfUpdate) return null;
+            if (OperatingSystem.IsLinux()) return $@"^ShotMark-.*-linux-{arch}\.tar\.gz$";
+            if (OperatingSystem.IsMacOS()) return $@"^ShotMark-.*-macos-{arch}\.zip$";
+            return null;
+        }
 
         /// <summary>Returns the latest release when it is newer than this version, otherwise null.</summary>
         public static async Task<UpdateInfo?> CheckAsync(CancellationToken ct = default)
@@ -103,6 +156,7 @@ namespace ShotMark.Services
                 root.TryGetProperty("html_url", out var page) ? page.GetString() ?? ReleasesPage : ReleasesPage);
 
             bool installed = IsInstalledCopy;
+            string? pattern = AssetPattern(installed);
             if (root.TryGetProperty("assets", out var assets))
             {
                 foreach (var a in assets.EnumerateArray())
@@ -116,13 +170,9 @@ namespace ShotMark.Services
                     {
                         info.ChecksumsUrl = url;
                     }
-                    else if (installed && Regex.IsMatch(name, @"^ShotMark-Setup-.*\.exe$", RegexOptions.IgnoreCase))
+                    else if (pattern != null && Regex.IsMatch(name, pattern, RegexOptions.IgnoreCase))
                     {
-                        info.AssetName = name; info.AssetUrl = url; info.AssetSize = size; info.IsInstaller = true;
-                    }
-                    else if (!installed && Regex.IsMatch(name, @"^ShotMark-.*-win-x64-portable\.zip$", RegexOptions.IgnoreCase))
-                    {
-                        info.AssetName = name; info.AssetUrl = url; info.AssetSize = size; info.IsInstaller = false;
+                        info.AssetName = name; info.AssetUrl = url; info.AssetSize = size; info.IsInstaller = installed;
                     }
                 }
             }
@@ -213,7 +263,7 @@ namespace ShotMark.Services
 
         /// <summary>
         /// Starts the installation. The caller must exit ShotMark right after this returns
-        /// (the setup closes it anyway; the portable updater waits for it).
+        /// (the setup closes it anyway; the update scripts wait for it).
         /// </summary>
         public static void StartInstall(UpdateInfo info, string downloadedFile)
         {
@@ -228,8 +278,15 @@ namespace ShotMark.Services
                 return;
             }
 
-            // Portable: unpack next to the download, then let a script replace the files after we exit.
-            string appDir = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar);
+            if (OperatingSystem.IsWindows()) StartWindowsPortable(downloadedFile);
+            else if (OperatingSystem.IsMacOS()) StartMac(downloadedFile);
+            else StartLinux(downloadedFile);
+        }
+
+        /// <summary>Windows portable copy: unpack next to the download, then let a script replace the files after we exit.</summary>
+        private static void StartWindowsPortable(string downloadedFile)
+        {
+            string appDir = AppDir;
             if (!CanWrite(appDir))
                 throw new UnauthorizedAccessException($"Sem permissão para gravar em \"{appDir}\". Baixe a nova versão pela página de releases.");
 
@@ -263,6 +320,116 @@ namespace ShotMark.Services
                 CreateNoWindow = true,
                 WindowStyle = ProcessWindowStyle.Hidden,
             });
+        }
+
+        /// <summary>Linux: unpack the .tar.gz next to the download; a script copies it over the app folder after we exit.</summary>
+        private static void StartLinux(string downloadedFile)
+        {
+            string appDir = AppDir;
+            if (!CanWrite(appDir))
+                throw new UnauthorizedAccessException($"Sem permissão para gravar em \"{appDir}\". Baixe a nova versão pela página de releases.");
+
+            string work = Path.GetDirectoryName(downloadedFile)!;
+            string staging = Path.Combine(work, "files");
+            if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
+            Directory.CreateDirectory(staging);
+            using (var fs = File.OpenRead(downloadedFile))
+            using (var gz = new GZipStream(fs, CompressionMode.Decompress))
+            {
+                System.Formats.Tar.TarFile.ExtractToDirectory(gz, staging, overwriteFiles: true);
+            }
+
+            // The archive holds the files directly or inside one top-level folder.
+            string? source = FindFolderWith(staging, "ShotMark");
+            if (source == null) throw new InvalidDataException("O pacote baixado não contém o executável do ShotMark.");
+
+            string exe = Path.Combine(appDir, "ShotMark");
+            var sb = new StringBuilder();
+            sb.Append("#!/bin/sh\n");
+            AppendWaitForExit(sb);
+            sb.Append($"cp -Rf {Sh(source + "/.")} {Sh(appDir + "/")}\n");
+            sb.Append($"chmod +x {Sh(exe)}\n");
+            sb.Append($"rm -rf {Sh(staging)}\n");
+            sb.Append($"nohup {Sh(exe)} >/dev/null 2>&1 &\n");
+            sb.Append("rm -f \"$0\"\n");
+            RunScript(Path.Combine(work, "aplicar-atualizacao.sh"), sb.ToString());
+        }
+
+        /// <summary>macOS: unpack the .zip (it holds ShotMark.app); a script swaps the running bundle after we exit and reopens it.</summary>
+        private static void StartMac(string downloadedFile)
+        {
+            string? bundle = MacBundlePath;
+            if (bundle == null || !CanWrite(Path.GetDirectoryName(bundle)!) || !CanWrite(bundle))
+                throw new UnauthorizedAccessException("Esta cópia do ShotMark não pode se atualizar sozinha. Baixe a nova versão pela página de releases.");
+
+            string work = Path.GetDirectoryName(downloadedFile)!;
+            string staging = Path.Combine(work, "files");
+            if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
+            Directory.CreateDirectory(staging);
+
+            // ditto keeps permissions, symbolic links and code signatures intact (the .NET zip reader does not).
+            var unzip = new ProcessStartInfo("/usr/bin/ditto") { UseShellExecute = false, CreateNoWindow = true };
+            unzip.ArgumentList.Add("-x");
+            unzip.ArgumentList.Add("-k");
+            unzip.ArgumentList.Add(downloadedFile);
+            unzip.ArgumentList.Add(staging);
+            using (var p = Process.Start(unzip) ?? throw new InvalidOperationException("Não foi possível descompactar a atualização."))
+            {
+                if (!p.WaitForExit(120_000) || p.ExitCode != 0)
+                    throw new InvalidDataException("Não foi possível descompactar a atualização.");
+            }
+
+            string? newBundle = Directory.Exists(Path.Combine(staging, "ShotMark.app"))
+                ? Path.Combine(staging, "ShotMark.app")
+                : Directory.EnumerateDirectories(staging, "ShotMark.app", SearchOption.AllDirectories).FirstOrDefault();
+            if (newBundle == null || !File.Exists(Path.Combine(newBundle, "Contents", "MacOS", "ShotMark")))
+                throw new InvalidDataException("O pacote baixado não contém o ShotMark.app.");
+
+            string backup = bundle + ".antigo";
+            var sb = new StringBuilder();
+            sb.Append("#!/bin/sh\n");
+            AppendWaitForExit(sb);
+            sb.Append($"rm -rf {Sh(backup)}\n");
+            // Put the old bundle back if the new one cannot be moved into place.
+            sb.Append($"if mv {Sh(bundle)} {Sh(backup)}; then\n");
+            sb.Append($"  if mv {Sh(newBundle)} {Sh(bundle)}; then rm -rf {Sh(backup)}; else mv {Sh(backup)} {Sh(bundle)}; fi\n");
+            sb.Append("fi\n");
+            sb.Append($"rm -rf {Sh(staging)}\n");
+            sb.Append($"open {Sh(bundle)}\n");
+            sb.Append("rm -f \"$0\"\n");
+            RunScript(Path.Combine(work, "aplicar-atualizacao.sh"), sb.ToString());
+        }
+
+        /// <summary>Waits (up to a minute) until this process is gone.</summary>
+        private static void AppendWaitForExit(StringBuilder sb)
+        {
+            sb.Append($"pid={Environment.ProcessId}\n");
+            sb.Append("tries=0\n");
+            sb.Append("while kill -0 \"$pid\" 2>/dev/null && [ \"$tries\" -lt 60 ]; do\n");
+            sb.Append("  tries=$((tries + 1))\n");
+            sb.Append("  sleep 1\n");
+            sb.Append("done\n");
+        }
+
+        private static void RunScript(string path, string content)
+        {
+            File.WriteAllText(path, content, new UTF8Encoding(false));
+            var psi = new ProcessStartInfo("/bin/sh") { UseShellExecute = false, CreateNoWindow = true };
+            psi.ArgumentList.Add(path);
+            Process.Start(psi)?.Dispose();
+        }
+
+        /// <summary>Quotes a path for /bin/sh.</summary>
+        private static string Sh(string value) => "'" + value.Replace("'", "'\\''") + "'";
+
+        private static string? FindFolderWith(string root, string fileName)
+        {
+            if (File.Exists(Path.Combine(root, fileName))) return root;
+            foreach (var dir in Directory.EnumerateDirectories(root))
+            {
+                if (File.Exists(Path.Combine(dir, fileName))) return dir;
+            }
+            return null;
         }
 
         private static bool CanWrite(string dir)

@@ -1,6 +1,8 @@
-using System.Windows;
-using System.Windows.Documents;
-using System.Windows.Media;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Controls.Documents;
+using Avalonia.Media;
+using Avalonia.Media.Immutable;
 
 namespace ShotMark.UI
 {
@@ -10,12 +12,7 @@ namespace ShotMark.UI
     /// </summary>
     public static class Icons
     {
-        private static Geometry G(string data)
-        {
-            var g = Geometry.Parse(data);
-            g.Freeze();
-            return g;
-        }
+        private static Geometry G(string data) => StreamGeometry.Parse(data);
 
         // Tools
         public static Geometry Select { get; } = G("M6,3 L6,18 L10,14.5 L13,21 L15.5,20 L12.5,13.5 L18,13.5 Z");
@@ -80,70 +77,65 @@ namespace ShotMark.UI
     }
 
     /// <summary>Draws one of the <see cref="Icons"/> scaled to <see cref="Size"/>, using the inherited Foreground.</summary>
-    public sealed class Icon : FrameworkElement
+    public sealed class Icon : Control
     {
-        public static readonly DependencyProperty DataProperty = DependencyProperty.Register(
-            nameof(Data), typeof(Geometry), typeof(Icon),
-            new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender));
+        public static readonly StyledProperty<Geometry?> DataProperty =
+            AvaloniaProperty.Register<Icon, Geometry?>(nameof(Data));
 
-        public static readonly DependencyProperty SizeProperty = DependencyProperty.Register(
-            nameof(Size), typeof(double), typeof(Icon),
-            new FrameworkPropertyMetadata(18.0, FrameworkPropertyMetadataOptions.AffectsMeasure | FrameworkPropertyMetadataOptions.AffectsRender));
+        public static readonly StyledProperty<double> SizeProperty =
+            AvaloniaProperty.Register<Icon, double>(nameof(Size), 18.0);
 
-        public static readonly DependencyProperty StrokeWidthProperty = DependencyProperty.Register(
-            nameof(StrokeWidth), typeof(double), typeof(Icon),
-            new FrameworkPropertyMetadata(1.7, FrameworkPropertyMetadataOptions.AffectsRender));
+        public static readonly StyledProperty<double> StrokeWidthProperty =
+            AvaloniaProperty.Register<Icon, double>(nameof(StrokeWidth), 1.7);
 
-        public static readonly DependencyProperty ForegroundProperty = TextElement.ForegroundProperty.AddOwner(
-            typeof(Icon),
-            new FrameworkPropertyMetadata(Brushes.White, FrameworkPropertyMetadataOptions.Inherits | FrameworkPropertyMetadataOptions.AffectsRender));
+        public static readonly StyledProperty<IBrush?> ForegroundProperty =
+            TextElement.ForegroundProperty.AddOwner<Icon>();
+
+        static Icon()
+        {
+            ForegroundProperty.OverrideDefaultValue<Icon>(Brushes.White);
+            AffectsRender<Icon>(DataProperty, SizeProperty, StrokeWidthProperty, ForegroundProperty);
+            AffectsMeasure<Icon>(SizeProperty);
+        }
 
         public Geometry? Data
         {
-            get => (Geometry?)GetValue(DataProperty);
+            get => GetValue(DataProperty);
             set => SetValue(DataProperty, value);
         }
 
         public double Size
         {
-            get => (double)GetValue(SizeProperty);
+            get => GetValue(SizeProperty);
             set => SetValue(SizeProperty, value);
         }
 
         /// <summary>Stroke width in screen pixels.</summary>
         public double StrokeWidth
         {
-            get => (double)GetValue(StrokeWidthProperty);
+            get => GetValue(StrokeWidthProperty);
             set => SetValue(StrokeWidthProperty, value);
         }
 
-        public Brush Foreground
+        public IBrush? Foreground
         {
-            get => (Brush)GetValue(ForegroundProperty);
+            get => GetValue(ForegroundProperty);
             set => SetValue(ForegroundProperty, value);
         }
 
-        public Icon()
-        {
-            SnapsToDevicePixels = true;
-        }
+        protected override Size MeasureOverride(Size availableSize) => new Size(Size, Size);
 
-        protected override System.Windows.Size MeasureOverride(System.Windows.Size availableSize) => new System.Windows.Size(Size, Size);
-
-        protected override void OnRender(DrawingContext dc)
+        public override void Render(DrawingContext dc)
         {
             var data = Data;
-            if (data == null) return;
+            if (data == null || Size <= 0) return;
             double scale = Size / 24.0;
-            var pen = new Pen(Foreground, StrokeWidth / scale)
+            var brush = (Foreground ?? Brushes.White).ToImmutable();
+            var pen = new ImmutablePen(brush, StrokeWidth / scale, null, PenLineCap.Round, PenLineJoin.Round);
+            using (dc.PushTransform(Matrix.CreateScale(scale, scale)))
             {
-                StartLineCap = PenLineCap.Round,
-                EndLineCap = PenLineCap.Round,
-                LineJoin = PenLineJoin.Round,
-            };
-            dc.PushTransform(new ScaleTransform(scale, scale));
-            dc.DrawGeometry(null, pen, data);
-            dc.Pop();
+                dc.DrawGeometry(null, pen, data);
+            }
         }
     }
 }

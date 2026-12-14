@@ -1,14 +1,20 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Reflection;
-using System.Windows;
-using System.Windows.Controls;
-using System.Windows.Media;
-using Microsoft.Win32;
+using System.Threading.Tasks;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.Media;
+using Avalonia.Platform.Storage;
 using ShotMark.Core;
+using ShotMark.Platform;
+using ShotMark.Services;
+using ShotMark.UI;
 
 namespace ShotMark.Editor
 {
@@ -23,22 +29,65 @@ namespace ShotMark.Editor
         private readonly List<Border> _colorSwatches = new List<Border>();
         private AppSettings _working;
         private string _defaultColor;
+        private bool _ready;
 
         public SettingsWindow()
         {
             InitializeComponent();
+            Icon = AppIcon.Window;
+            FontFamily = Fonts.Resolve("Segoe UI Variable Text, Segoe UI");
             _working = AppSettings.Current.Clone();
             _defaultColor = _working.DefaultColor;
-            SourceInitialized += (_, _) => ShotMark.Native.NativeMethods.UseDarkTitleBar(this);
+            Opened += (_, _) => PlatformServices.Current.ApplyTraits(this, WindowTraits.DarkTitleBar);
             // Designed for 860×620; shrink (never grow) on small screens or high display scaling.
-            ShotMark.UI.WindowFit.SizeToMonitor(this, 0.92, 0.9, 860, 620);
+            WindowFit.SizeToMonitor(this, 0.92, 0.9, 860, 620);
+            AdaptToSystem();
             BuildColorPicker();
+            _ready = true;
             Load(_working);
             VersionText.Text = "Versão " + (Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "1.0.0");
         }
 
         /// <summary>The saved settings when the user pressed Salvar, otherwise null.</summary>
         public AppSettings? Result { get; private set; }
+
+        /// <summary>
+        /// Shows the window (modal over <paramref name="owner"/> when there is one) and completes when it
+        /// closes: the edited settings when the user pressed Salvar, otherwise null.
+        /// </summary>
+        public async Task<AppSettings?> ShowAsync(Window? owner)
+        {
+            if (owner != null && owner.IsVisible)
+            {
+                await ShowDialog(owner);
+                return Result;
+            }
+
+            var done = new TaskCompletionSource<AppSettings?>();
+            Closed += (_, _) => done.TrySetResult(Result);
+            ShowInTaskbar = true; // nothing else represents the app while it is open
+            Show();
+            Activate();
+            return await done.Task;
+        }
+
+        /// <summary>The texts that are only true on Windows, reworded for the system in use.</summary>
+        private void AdaptToSystem()
+        {
+            if (OperatingSystem.IsWindows()) return;
+
+            StartTitle.Text = "Iniciar com o sistema";
+            StartDesc.Text = "O ShotMark abre na bandeja quando você entra no sistema, pronto para o Print Screen.";
+            if (OperatingSystem.IsMacOS())
+            {
+                PrintScreenDesc.Text += " No Mac, a tecla Print Screen corresponde a F13.";
+            }
+            if (!PlatformServices.Current.OcrAvailable)
+            {
+                IndexTextDesc.Text += " Requer o tesseract instalado no sistema.";
+                FpsDesc.Text += " A gravação em vídeo (MP4) requer o ffmpeg instalado no sistema.";
+            }
+        }
 
         // ---- load / store ----------------------------------------------------------
 
@@ -86,6 +135,8 @@ namespace ShotMark.Editor
             DefaultThickness.Value = s.DefaultThickness;
             DefaultFontSize.Value = s.DefaultFontSize;
 
+            UpdateSliderTexts();
+            UpdateFileNamePreview();
             UpdateDependentControls();
         }
 
@@ -119,7 +170,7 @@ namespace ShotMark.Editor
             s.LibraryFolder = string.IsNullOrWhiteSpace(LibraryFolder.Text) ? AppSettings.DefaultLibraryFolder : LibraryFolder.Text.Trim();
             s.FileNamePattern = string.IsNullOrWhiteSpace(FileNamePattern.Text) ? "Captura {data} {hora}" : FileNamePattern.Text.Trim();
             s.AutoExport = AutoExport.IsChecked == true;
-            s.AutoExportFolder = AutoExportFolder.Text.Trim();
+            s.AutoExportFolder = (AutoExportFolder.Text ?? "").Trim();
             s.ExportFormat = FmtJpg.IsChecked == true ? "jpg" : FmtBmp.IsChecked == true ? "bmp" : "png";
             s.JpegQuality = (int)JpegQuality.Value;
 
@@ -129,7 +180,7 @@ namespace ShotMark.Editor
             return s;
         }
 
-        private string? Validate(AppSettings s)
+        private static string? Validate(AppSettings s)
         {
             var hotkeys = new[] { s.RegionHotkey, s.WindowHotkey, s.FullScreenHotkey, s.RepeatHotkey, s.DelayedHotkey }
                 .Where(h => !h.IsEmpty).ToList();
@@ -153,52 +204,52 @@ namespace ShotMark.Editor
 
         // ---- navigation --------------------------------------------------------------
 
-        private void Nav_Checked(object sender, RoutedEventArgs e)
+        private void Nav_Checked(object? sender, RoutedEventArgs e)
         {
-            if (PageGeneral == null) return; // during InitializeComponent
-            string tag = (sender as FrameworkElement)?.Tag as string ?? "General";
-            PageGeneral.Visibility = tag == "General" ? Visibility.Visible : Visibility.Collapsed;
-            PageCapture.Visibility = tag == "Capture" ? Visibility.Visible : Visibility.Collapsed;
-            PageHotkeys.Visibility = tag == "Hotkeys" ? Visibility.Visible : Visibility.Collapsed;
-            PageOutput.Visibility = tag == "Output" ? Visibility.Visible : Visibility.Collapsed;
-            PageEditor.Visibility = tag == "Editor" ? Visibility.Visible : Visibility.Collapsed;
-            PageAbout.Visibility = tag == "About" ? Visibility.Visible : Visibility.Collapsed;
+            if (!_ready || sender is not RadioButton { IsChecked: true } nav) return;
+            string tag = nav.Tag as string ?? "General";
+            PageGeneral.IsVisible = tag == "General";
+            PageCapture.IsVisible = tag == "Capture";
+            PageHotkeys.IsVisible = tag == "Hotkeys";
+            PageOutput.IsVisible = tag == "Output";
+            PageEditor.IsVisible = tag == "Editor";
+            PageAbout.IsVisible = tag == "About";
+            PageScroller.Offset = default;
         }
 
         // ---- controls ----------------------------------------------------------------
 
         private void UpdateDependentControls()
         {
-            if (AutoExportPanel == null) return;
+            if (!_ready) return;
             AutoExportPanel.IsEnabled = AutoExport.IsChecked == true;
             AutoExportPanel.Opacity = AutoExport.IsChecked == true ? 1 : 0.45;
-            JpegCard.Visibility = FmtJpg.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+            JpegCard.IsVisible = FmtJpg.IsChecked == true;
         }
 
-        private void AutoExport_Changed(object sender, RoutedEventArgs e) => UpdateDependentControls();
-        private void Format_Changed(object sender, RoutedEventArgs e) => UpdateDependentControls();
+        private void AutoExport_Changed(object? sender, RoutedEventArgs e) => UpdateDependentControls();
+        private void Format_Changed(object? sender, RoutedEventArgs e) => UpdateDependentControls();
 
-        private void JpegQuality_Changed(object sender, RoutedPropertyChangedEventArgs<double> e)
+        private void UpdateSliderTexts()
         {
-            if (JpegQualityText != null) JpegQualityText.Text = $"{(int)e.NewValue}%";
+            if (!_ready) return;
+            JpegQualityText.Text = $"{(int)JpegQuality.Value}%";
+            DefaultThicknessText.Text = ((int)DefaultThickness.Value).ToString();
+            DefaultFontSizeText.Text = ((int)DefaultFontSize.Value).ToString();
         }
 
-        private void DefaultThickness_Changed(object sender, RoutedPropertyChangedEventArgs<double> e)
-        {
-            if (DefaultThicknessText != null) DefaultThicknessText.Text = ((int)e.NewValue).ToString();
-        }
+        private void JpegQuality_Changed(object? sender, RangeBaseValueChangedEventArgs e) => UpdateSliderTexts();
+        private void DefaultThickness_Changed(object? sender, RangeBaseValueChangedEventArgs e) => UpdateSliderTexts();
+        private void DefaultFontSize_Changed(object? sender, RangeBaseValueChangedEventArgs e) => UpdateSliderTexts();
 
-        private void DefaultFontSize_Changed(object sender, RoutedPropertyChangedEventArgs<double> e)
+        private void UpdateFileNamePreview()
         {
-            if (DefaultFontSizeText != null) DefaultFontSizeText.Text = ((int)e.NewValue).ToString();
-        }
-
-        private void FileNamePattern_TextChanged(object sender, TextChangedEventArgs e)
-        {
-            if (FileNamePreview == null) return;
-            var tmp = new AppSettings { FileNamePattern = FileNamePattern.Text };
+            if (!_ready) return;
+            var tmp = new AppSettings { FileNamePattern = FileNamePattern.Text ?? "" };
             FileNamePreview.Text = "Exemplo: " + tmp.BuildFileName(DateTime.Now) + ".png";
         }
+
+        private void FileNamePattern_TextChanged(object? sender, TextChangedEventArgs e) => UpdateFileNamePreview();
 
         private void BuildColorPicker()
         {
@@ -212,7 +263,8 @@ namespace ShotMark.Editor
                     CornerRadius = new CornerRadius(13),
                     BorderThickness = new Thickness(2),
                     BorderBrush = Brushes.Transparent,
-                    Cursor = System.Windows.Input.Cursors.Hand,
+                    Background = Brushes.Transparent, // the whole circle takes the click
+                    Cursor = new Cursor(StandardCursorType.Hand),
                     Tag = hex,
                     Child = new Border
                     {
@@ -222,10 +274,13 @@ namespace ShotMark.Editor
                         Background = new SolidColorBrush(ColorUtil.Parse(hex)),
                         BorderBrush = new SolidColorBrush(Color.FromArgb(0x40, 0xFF, 0xFF, 0xFF)),
                         BorderThickness = new Thickness(1),
+                        HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Center,
+                        VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
                     },
                 };
-                swatch.MouseLeftButtonUp += (_, _) =>
+                swatch.PointerReleased += (_, e) =>
                 {
+                    if (e.InitialPressMouseButton != MouseButton.Left) return;
                     _defaultColor = hex;
                     HighlightColor();
                 };
@@ -238,87 +293,103 @@ namespace ShotMark.Editor
         {
             foreach (var s in _colorSwatches)
             {
-                bool on = string.Equals((string)s.Tag, _defaultColor, StringComparison.OrdinalIgnoreCase);
-                s.BorderBrush = on ? (Brush)FindResource("Accent") : Brushes.Transparent;
+                bool on = string.Equals((string?)s.Tag, _defaultColor, StringComparison.OrdinalIgnoreCase);
+                s.BorderBrush = on ? Res.Brush("Accent") : Brushes.Transparent;
             }
         }
 
-        private string? PickFolder(string current)
+        private async Task<string?> PickFolder(string? current)
         {
-            var dlg = new OpenFolderDialog
+            try
             {
-                Title = "Escolha a pasta",
-                InitialDirectory = Directory.Exists(current) ? current : Environment.GetFolderPath(Environment.SpecialFolder.MyPictures),
-            };
-            return dlg.ShowDialog(this) == true ? dlg.FolderName : null;
+                string start = !string.IsNullOrWhiteSpace(current) && Directory.Exists(current)
+                    ? current
+                    : Environment.GetFolderPath(Environment.SpecialFolder.MyPictures);
+                IStorageFolder? startFolder = null;
+                if (!string.IsNullOrEmpty(start) && Directory.Exists(start))
+                    startFolder = await StorageProvider.TryGetFolderFromPathAsync(start);
+
+                var picked = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+                {
+                    Title = "Escolha a pasta",
+                    AllowMultiple = false,
+                    SuggestedStartLocation = startFolder,
+                });
+                return picked.Count > 0 ? picked[0].TryGetLocalPath() : null;
+            }
+            catch (Exception ex)
+            {
+                Log.Error("Escolher pasta", ex);
+                return null;
+            }
         }
 
-        private void BrowseLibrary_Click(object sender, RoutedEventArgs e)
+        private async void BrowseLibrary_Click(object? sender, RoutedEventArgs e)
         {
-            var f = PickFolder(LibraryFolder.Text);
+            var f = await PickFolder(LibraryFolder.Text);
             if (f != null) LibraryFolder.Text = f;
         }
 
-        private void BrowseExport_Click(object sender, RoutedEventArgs e)
+        private async void BrowseExport_Click(object? sender, RoutedEventArgs e)
         {
-            var f = PickFolder(AutoExportFolder.Text);
+            var f = await PickFolder(AutoExportFolder.Text);
             if (f != null) AutoExportFolder.Text = f;
         }
 
-        private static void OpenUrl(string url)
-        {
-            try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
-            catch (Exception) { }
-        }
+        private void LinkedIn_Click(object? sender, RoutedEventArgs e) => Shell.OpenUrl("https://br.linkedin.com/in/geanfioramonte");
 
-        private void LinkedIn_Click(object sender, RoutedEventArgs e) => OpenUrl("https://br.linkedin.com/in/geanfioramonte");
+        private void GitHub_Click(object? sender, RoutedEventArgs e) => Shell.OpenUrl("https://github.com/geantrevisan");
 
-        private void GitHub_Click(object sender, RoutedEventArgs e) => OpenUrl("https://github.com/geantrevisan");
-
-        private void WhatsNew_Click(object sender, RoutedEventArgs e) =>
+        private void WhatsNew_Click(object? sender, RoutedEventArgs e) =>
             (Application.Current as App)?.ShowWhatsNew();
 
-        private void CheckUpdates_Click(object sender, RoutedEventArgs e) =>
+        private void CheckUpdates_Click(object? sender, RoutedEventArgs e) =>
             (Application.Current as App)?.CheckForUpdatesInteractive();
 
-        private void OpenLibrary_Click(object sender, RoutedEventArgs e)
-        {
-            Directory.CreateDirectory(Library.Folder);
-            Process.Start(new ProcessStartInfo(Library.Folder) { UseShellExecute = true });
-        }
+        private void OpenLibrary_Click(object? sender, RoutedEventArgs e) => OpenFolder(Library.Folder);
 
-        private void OpenSettingsFolder_Click(object sender, RoutedEventArgs e)
+        private void OpenSettingsFolder_Click(object? sender, RoutedEventArgs e) =>
+            OpenFolder(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ShotMark"));
+
+        private static void OpenFolder(string dir)
         {
-            var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ShotMark");
-            Directory.CreateDirectory(dir);
-            Process.Start(new ProcessStartInfo(dir) { UseShellExecute = true });
+            try
+            {
+                Directory.CreateDirectory(dir);
+                Shell.OpenPath(dir);
+            }
+            catch (Exception ex)
+            {
+                Log.Error($"Abrir {dir}", ex);
+            }
         }
 
         // ---- footer -------------------------------------------------------------------
 
-        private void Defaults_Click(object sender, RoutedEventArgs e)
+        private void Defaults_Click(object? sender, RoutedEventArgs e)
         {
             var keep = _working.LastRegion;
             _working = new AppSettings { LastRegion = keep };
             Load(_working);
         }
 
-        private void Cancel_Click(object sender, RoutedEventArgs e)
+        private void Cancel_Click(object? sender, RoutedEventArgs e)
         {
-            DialogResult = false;
+            Result = null;
+            Close();
         }
 
-        private void Save_Click(object sender, RoutedEventArgs e)
+        private async void Save_Click(object? sender, RoutedEventArgs e)
         {
             var s = Store();
             var error = Validate(s);
             if (error != null)
             {
-                MessageBox.Show(this, error, "Configurações", MessageBoxButton.OK, MessageBoxImage.Warning);
+                await UI.MessageBox.ShowAsync(this, error, "Configurações", MessageBoxButtons.Ok, MessageBoxIcon.Warning);
                 return;
             }
             Result = s;
-            DialogResult = true;
+            Close();
         }
     }
 }

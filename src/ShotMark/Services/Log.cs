@@ -10,7 +10,7 @@ namespace ShotMark.Services
         private static readonly object Gate = new object();
 
         public static string Folder => Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ShotMark", "logs");
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.Create), "ShotMark", "logs");
 
         public static string FilePath => Path.Combine(Folder, "shotmark.log");
 

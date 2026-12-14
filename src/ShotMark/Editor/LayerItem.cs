@@ -1,5 +1,4 @@
-using System.Windows;
-using System.Windows.Media;
+using Avalonia.Media;
 using ShotMark.Core;
 using ShotMark.UI;
 
@@ -8,7 +7,7 @@ namespace ShotMark.Editor
     /// <summary>Row shown in the layers panel for one annotation.</summary>
     public sealed class LayerItem
     {
-        private static readonly Brush NeutralBrush = ColorUtil.Brush(Color.FromRgb(0xC8, 0xCB, 0xD0));
+        private static readonly IBrush NeutralBrush = ColorUtil.Brush(Color.FromRgb(0xC8, 0xCB, 0xD0));
 
         public LayerItem(Annotation model)
         {
@@ -35,7 +34,7 @@ namespace ShotMark.Editor
         };
 
         /// <summary>Icon tinted with the annotation colour (neutral for colourless layers).</summary>
-        public Brush ColorBrush
+        public IBrush ColorBrush
         {
             get
             {
@@ -51,6 +50,6 @@ namespace ShotMark.Editor
         public Geometry LockIcon => Model.Locked ? Icons.Lock : Icons.Unlock;
         public double RowOpacity => Model.Visible ? 1.0 : 0.45;
         public double LockOpacity => Model.Locked ? 1.0 : 0.3;
-        public FontStyle NameStyle => Model.Visible ? FontStyles.Normal : FontStyles.Italic;
+        public FontStyle NameStyle => Model.Visible ? FontStyle.Normal : FontStyle.Italic;
     }
 }

@@ -1,10 +1,12 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Windows;
-using System.Windows.Input;
-using System.Windows.Media;
-using System.Windows.Media.Imaging;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Media;
+using Avalonia.Media.Imaging;
+using Avalonia.Media.Immutable;
 using ShotMark.Core;
 
 namespace ShotMark.Editor
@@ -44,14 +46,19 @@ namespace ShotMark.Editor
 
     /// <summary>
     /// Draws the capture and its annotations and turns mouse gestures into annotations.
-    /// One WPF unit == one image pixel (images are normalised to 96 DPI); zoom is applied outside.
+    /// One device-independent unit == one image pixel (images are normalised to 96 DPI); zoom is applied outside.
     /// </summary>
-    public sealed class EditorCanvas : FrameworkElement
+    public sealed class EditorCanvas : Control
     {
-        private static readonly Brush AccentBrush = Freeze(new SolidColorBrush(Color.FromRgb(0x3B, 0x82, 0xF6)));
-        private static readonly Brush MarqueeFill = Freeze(new SolidColorBrush(Color.FromArgb(0x22, 0x3B, 0x82, 0xF6)));
-        private static readonly Pen CropPen = CreateDashedPen(Colors.White, 1.5);
-        private static readonly Brush CropDim = Freeze(new SolidColorBrush(Color.FromArgb(0x99, 0, 0, 0)));
+        private static readonly Color AccentColor = Color.FromRgb(0x3B, 0x82, 0xF6);
+        private static readonly IImmutableBrush AccentBrush = new ImmutableSolidColorBrush(AccentColor);
+        private static readonly IImmutableBrush MarqueeFill = new ImmutableSolidColorBrush(Color.FromArgb(0x22, 0x3B, 0x82, 0xF6));
+        private static readonly IPen CropPen = CreateDashedPen(Colors.White, 1.5);
+        private static readonly IImmutableBrush CropDim = new ImmutableSolidColorBrush(Color.FromArgb(0x99, 0, 0, 0));
+
+        private static readonly Cursor CrossCursor = new Cursor(StandardCursorType.Cross);
+        private static readonly Cursor ArrowCursor = new Cursor(StandardCursorType.Arrow);
+        private static readonly Cursor MoveCursor = new Cursor(StandardCursorType.SizeAll);
 
         private readonly RenderContext _ctx = new RenderContext();
         private readonly List<Annotation> _selection = new List<Annotation>();
@@ -71,9 +78,11 @@ namespace ShotMark.Editor
         public EditorCanvas()
         {
             Focusable = true;
-            FocusVisualStyle = null;
+            FocusAdorner = null;
             ClipToBounds = true;
-            Cursor = Cursors.Cross;
+            Cursor = CrossCursor;
+            Width = 0;
+            Height = 0;
         }
 
         public CaptureDocument? Document { get; private set; }
@@ -86,7 +95,7 @@ namespace ShotMark.Editor
         public double CurrentOpacity { get; set; } = 1.0;
         public bool CurrentDashed { get; set; }
         public bool CurrentDoubleHead { get; set; }
-        public string CurrentFontFamily { get; set; } = "Segoe UI";
+        public string CurrentFontFamily { get; set; } = Fonts.DefaultFamilyName;
         public bool CurrentBold { get; set; } = true;
         public bool CurrentItalic { get; set; }
         public string CurrentStamp { get; set; } = "check";
@@ -117,7 +126,7 @@ namespace ShotMark.Editor
                 _cropRect = null;
                 _marquee = null;
                 if (value != EditorTool.Select) ClearSelection();
-                Cursor = value == EditorTool.Select ? Cursors.Arrow : Cursors.Cross;
+                Cursor = value == EditorTool.Select ? ArrowCursor : CrossCursor;
                 InvalidateVisual();
             }
         }
@@ -144,8 +153,8 @@ namespace ShotMark.Editor
 
         public void UpdateSize()
         {
-            Width = Document?.Image.PixelWidth ?? 0;
-            Height = Document?.Image.PixelHeight ?? 0;
+            Width = Document?.Image.PixelSize.Width ?? 0;
+            Height = Document?.Image.PixelSize.Height ?? 0;
         }
 
         public void Refresh() => InvalidateVisual();
@@ -321,12 +330,12 @@ namespace ShotMark.Editor
             var img = Document.Image;
             int x = (int)Math.Round(Math.Max(0, r.X));
             int y = (int)Math.Round(Math.Max(0, r.Y));
-            int w = (int)Math.Round(Math.Min(img.PixelWidth, r.Right)) - x;
-            int h = (int)Math.Round(Math.Min(img.PixelHeight, r.Bottom)) - y;
+            int w = (int)Math.Round(Math.Min(img.PixelSize.Width, r.Right)) - x;
+            int h = (int)Math.Round(Math.Min(img.PixelSize.Height, r.Bottom)) - y;
             if (w < 2 || h < 2) return;
 
             RaiseBefore();
-            Document.Image = ImageUtil.Crop(img, new Int32Rect(x, y, w, h));
+            Document.Image = ImageUtil.Crop(img, new PixelRect(x, y, w, h));
             foreach (var a in Document.Annotations) a.Offset(-x, -y);
             ClearSelection();
             UpdateSize();
@@ -336,7 +345,7 @@ namespace ShotMark.Editor
         /// <summary>
         /// Replaces the base image (rotate, flip, resize, border…) and maps every layer accordingly, as one undo step.
         /// </summary>
-        public void TransformImage(Func<BitmapSource, BitmapSource> imageOp, Func<Point, Point>? pointMap, double sizeScale = 1.0)
+        public void TransformImage(Func<Bitmap, Bitmap> imageOp, Func<Point, Point>? pointMap, double sizeScale = 1.0)
         {
             if (Document == null) return;
             var newImage = imageOp(Document.Image);
@@ -413,8 +422,8 @@ namespace ShotMark.Editor
         {
             if (Document == null) return p;
             return new Point(
-                Math.Max(0, Math.Min(Document.Image.PixelWidth, p.X)),
-                Math.Max(0, Math.Min(Document.Image.PixelHeight, p.Y)));
+                Math.Max(0, Math.Min(Document.Image.PixelSize.Width, p.X)),
+                Math.Max(0, Math.Min(Document.Image.PixelSize.Height, p.Y)));
         }
 
         private Annotation? HitTestAnnotations(Point p)
@@ -445,14 +454,17 @@ namespace ShotMark.Editor
             return -1;
         }
 
-        protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
+        protected override void OnPointerPressed(PointerPressedEventArgs e)
         {
+            base.OnPointerPressed(e);
             if (Document == null) return;
+            if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
             Focus();
             var p = Clamp(e.GetPosition(this));
             _start = p;
             _last = p;
-            bool additive = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) || Keyboard.Modifiers.HasFlag(ModifierKeys.Control);
+            bool additive = e.KeyModifiers.HasFlag(KeyModifiers.Shift) || e.KeyModifiers.HasFlag(KeyModifiers.Control)
+                            || e.KeyModifiers.HasFlag(KeyModifiers.Meta);
 
             switch (_tool)
             {
@@ -463,7 +475,7 @@ namespace ShotMark.Editor
                     {
                         _handle = h;
                         _handleSnapshotTaken = false;
-                        CaptureMouse();
+                        e.Pointer.Capture(this);
                         break;
                     }
 
@@ -481,7 +493,7 @@ namespace ShotMark.Editor
                         if (!additive) ClearSelection();
                         _marquee = new Rect(p, p);
                         _marqueeAdditive = additive;
-                        CaptureMouse();
+                        e.Pointer.Capture(this);
                         break;
                     }
 
@@ -494,7 +506,7 @@ namespace ShotMark.Editor
                     if (!_selection.Contains(hit)) Select(hit);
                     _moving = true;
                     _moveSnapshotTaken = false;
-                    CaptureMouse();
+                    e.Pointer.Capture(this);
                     break;
                 }
 
@@ -567,12 +579,12 @@ namespace ShotMark.Editor
 
                 case EditorTool.Crop:
                     _cropRect = new Rect(p, p);
-                    CaptureMouse();
+                    e.Pointer.Capture(this);
                     break;
 
                 default:
                     _drawing = CreateAnnotation(_tool, p);
-                    CaptureMouse();
+                    e.Pointer.Capture(this);
                     break;
             }
 
@@ -580,12 +592,13 @@ namespace ShotMark.Editor
             e.Handled = true;
         }
 
-        protected override void OnMouseMove(MouseEventArgs e)
+        protected override void OnPointerMoved(PointerEventArgs e)
         {
+            base.OnPointerMoved(e);
             if (Document == null) return;
             var p = Clamp(e.GetPosition(this));
-            bool shift = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift);
-            bool pressed = e.LeftButton == MouseButtonState.Pressed;
+            bool shift = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
+            bool pressed = e.GetCurrentPoint(this).Properties.IsLeftButtonPressed;
 
             if (_handle >= 0 && pressed && Selected is Annotation resizing)
             {
@@ -613,7 +626,7 @@ namespace ShotMark.Editor
             }
             else if (_marquee != null && pressed)
             {
-                _marquee = new Rect(_start, p);
+                _marquee = Geo.RectFrom(_start, p);
                 InvalidateVisual();
             }
             else if (_drawing is TwoPointAnnotation tp)
@@ -623,7 +636,7 @@ namespace ShotMark.Editor
             }
             else if (_drawing is FreehandAnnotation fh)
             {
-                if ((p - _last).Length >= 1.5)
+                if (Geo.Diff(p, _last).Length >= 1.5)
                 {
                     fh.AddPoint(p);
                     _last = p;
@@ -632,21 +645,23 @@ namespace ShotMark.Editor
             }
             else if (_cropRect != null)
             {
-                _cropRect = new Rect(_start, p);
+                _cropRect = Geo.RectFrom(_start, p);
                 InvalidateVisual();
             }
             else if (_tool == EditorTool.Select)
             {
                 int h = HandleAt(p);
-                if (h >= 0) Cursor = Cursors.Cross;
-                else Cursor = HitTestAnnotations(p) != null ? Cursors.SizeAll : Cursors.Arrow;
+                if (h >= 0) Cursor = CrossCursor;
+                else Cursor = HitTestAnnotations(p) != null ? MoveCursor : ArrowCursor;
             }
         }
 
-        protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
+        protected override void OnPointerReleased(PointerReleasedEventArgs e)
         {
+            base.OnPointerReleased(e);
             if (Document == null) return;
-            ReleaseMouseCapture();
+            if (e.InitialPressMouseButton != MouseButton.Left) return;
+            e.Pointer.Capture(null);
             FinishGestures();
 
             if (_drawing != null)
@@ -666,7 +681,7 @@ namespace ShotMark.Editor
                 _marquee = null;
                 if (m.Width > 2 || m.Height > 2)
                 {
-                    var hits = Document.Annotations.Where(a => a.Visible && !a.Locked && m.IntersectsWith(a.GetBounds())).ToList();
+                    var hits = Document.Annotations.Where(a => a.Visible && !a.Locked && Touches(m, a.GetBounds())).ToList();
                     SetSelection(_marqueeAdditive ? _selection.Concat(hits).ToList() : hits);
                 }
             }
@@ -680,6 +695,10 @@ namespace ShotMark.Editor
             InvalidateVisual();
             e.Handled = true;
         }
+
+        /// <summary>Rectangle overlap that also counts touching edges and zero-width boxes (a straight line has one).</summary>
+        private static bool Touches(Rect a, Rect b) =>
+            a.X <= b.Right && b.X <= a.Right && a.Y <= b.Bottom && b.Y <= a.Bottom;
 
         private void FinishGestures()
         {
@@ -704,9 +723,9 @@ namespace ShotMark.Editor
             }
         }
 
-        protected override void OnLostMouseCapture(MouseEventArgs e)
+        protected override void OnPointerCaptureLost(PointerCaptureLostEventArgs e)
         {
-            base.OnLostMouseCapture(e);
+            base.OnPointerCaptureLost(e);
             // If capture is lost mid-gesture (e.g. Alt+Tab), commit what we have.
             FinishGestures();
         }
@@ -750,7 +769,7 @@ namespace ShotMark.Editor
         /// <summary>Shift: lines snap to 45°, boxes become squares/circles.</summary>
         private static Point Constrain(TwoPointAnnotation tp, Point p)
         {
-            Vector v = p - tp.P1;
+            Vector v = Geo.Diff(p, tp.P1);
             if (tp is LineAnnotation || tp is ArrowAnnotation)
             {
                 double angle = Math.Atan2(v.Y, v.X);
@@ -764,11 +783,11 @@ namespace ShotMark.Editor
 
         // ---- rendering -----------------------------------------------------------
 
-        protected override void OnRender(DrawingContext dc)
+        public override void Render(DrawingContext dc)
         {
             if (Document == null) return;
             var img = Document.Image;
-            var full = new Rect(0, 0, img.PixelWidth, img.PixelHeight);
+            var full = new Rect(0, 0, img.PixelSize.Width, img.PixelSize.Height);
             _ctx.BaseImage = img;
 
             dc.DrawImage(img, full);
@@ -779,34 +798,34 @@ namespace ShotMark.Editor
             _drawing?.Draw(dc, _ctx);
 
             double z = Math.Max(0.05, Zoom);
-            var selPen = CreateDashedPen(Color.FromRgb(0x3B, 0x82, 0xF6), 1.5 / z);
+            var selPen = CreateDashedPen(AccentColor, 1.5 / z);
             foreach (var a in _selection)
             {
                 if (ReferenceEquals(a, EditingText)) continue;
                 var b = a.GetBounds();
-                if (b.IsEmpty) continue;
-                b.Inflate(4 / z, 4 / z);
-                dc.DrawRectangle(null, selPen, b);
+                if (b == default) continue;
+                dc.DrawRectangle(null, selPen, b.Inflate(4 / z));
             }
 
             if (_tool == EditorTool.Select && _selection.Count == 1 && !_selection[0].Locked && EditingText == null)
             {
                 double hs = HandleSize;
-                var border = new Pen(AccentBrush, 1.5 / z);
+                var border = new ImmutablePen(AccentBrush, 1.5 / z);
+                var whitePen = new ImmutablePen(Brushes.White, 1.5 / z);
                 var pts = _selection[0].GetHandles();
                 for (int i = 0; i < pts.Length; i++)
                 {
                     var hp = pts[i];
                     // Arrow bend handle and callout pointer are round, corners are square.
                     bool round = (_selection[0] is ArrowAnnotation && i == 2) || _selection[0] is TextAnnotation;
-                    if (round) dc.DrawEllipse(AccentBrush, new Pen(Brushes.White, 1.5 / z), hp, hs / 2, hs / 2);
+                    if (round) dc.DrawEllipse(AccentBrush, whitePen, hp, hs / 2, hs / 2);
                     else dc.DrawRectangle(Brushes.White, border, new Rect(hp.X - hs / 2, hp.Y - hs / 2, hs, hs));
                 }
             }
 
             if (_marquee is Rect m)
             {
-                dc.DrawRectangle(MarqueeFill, new Pen(AccentBrush, 1 / z), m);
+                dc.DrawRectangle(MarqueeFill, new ImmutablePen(AccentBrush, 1 / z), m);
             }
 
             if (_cropRect is Rect cr)
@@ -817,17 +836,7 @@ namespace ShotMark.Editor
             }
         }
 
-        private static Pen CreateDashedPen(Color c, double thickness)
-        {
-            var pen = new Pen(Freeze(new SolidColorBrush(c)), thickness) { DashStyle = new DashStyle(new double[] { 4, 3 }, 0) };
-            pen.Freeze();
-            return pen;
-        }
-
-        private static T Freeze<T>(T f) where T : Freezable
-        {
-            f.Freeze();
-            return f;
-        }
+        private static IPen CreateDashedPen(Color c, double thickness) =>
+            new ImmutablePen(new ImmutableSolidColorBrush(c), thickness, new ImmutableDashStyle(new double[] { 4, 3 }, 0));
     }
 }

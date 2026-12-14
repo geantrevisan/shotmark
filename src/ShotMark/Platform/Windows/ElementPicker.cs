@@ -1,30 +1,28 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.Windows;
 using System.Windows.Automation;
-using Drawing = System.Drawing;
+using Avalonia;
+using WinPoint = System.Windows.Point;
+using WinRect = System.Windows.Rect;
 
-namespace ShotMark.Capture
+namespace ShotMark.Platform.Windows
 {
-    /// <summary>A rectangle the overlay can snap to, relative to the virtual screen.</summary>
-    public readonly record struct SnapRegion(Int32Rect Rect, IntPtr Hwnd, string Kind);
-
     /// <summary>
     /// Finds the UI element under the cursor (button, panel, text box, list…) with UI Automation,
     /// returning the chain from the deepest element up to (but excluding) the window itself.
     /// </summary>
-    public static class ElementPicker
+    internal static class ElementPicker
     {
         private const int MaxDepth = 24;
 
-        public static List<SnapRegion> Chain(IntPtr hwnd, int screenX, int screenY, Drawing.Rectangle virtualScreen, Int32Rect windowRect)
+        public static List<SnapRegion> Chain(IntPtr hwnd, int screenX, int screenY, PixelRect virtualScreen, PixelRect windowRect)
         {
             var result = new List<SnapRegion>();
             if (hwnd == IntPtr.Zero) return result;
 
-            var pt = new Point(screenX, screenY);
-            var winAbs = new Rect(windowRect.X + virtualScreen.X, windowRect.Y + virtualScreen.Y, windowRect.Width, windowRect.Height);
+            var pt = new WinPoint(screenX, screenY);
+            var winAbs = new WinRect(windowRect.X + virtualScreen.X, windowRect.Y + virtualScreen.Y, windowRect.Width, windowRect.Height);
 
             try
             {
@@ -41,15 +39,15 @@ namespace ShotMark.Capture
                         var children = current.FindAll(TreeScope.Children, Automation.ControlViewCondition);
 
                         AutomationElement? best = null;
-                        Rect bestRect = Rect.Empty;
+                        WinRect bestRect = WinRect.Empty;
                         double bestArea = double.MaxValue;
                         foreach (AutomationElement child in children)
                         {
-                            Rect r;
+                            WinRect r;
                             try
                             {
                                 if ((bool)child.GetCachedPropertyValue(AutomationElement.IsOffscreenProperty)) continue;
-                                r = (Rect)child.GetCachedPropertyValue(AutomationElement.BoundingRectangleProperty);
+                                r = (WinRect)child.GetCachedPropertyValue(AutomationElement.BoundingRectangleProperty);
                             }
                             catch (Exception)
                             {
@@ -69,7 +67,7 @@ namespace ShotMark.Capture
                         bestRect.Intersect(winAbs);
                         if (!bestRect.IsEmpty && bestRect.Width >= 4 && bestRect.Height >= 4)
                         {
-                            var rel = new Int32Rect(
+                            var rel = new PixelRect(
                                 (int)Math.Round(bestRect.X) - virtualScreen.X,
                                 (int)Math.Round(bestRect.Y) - virtualScreen.Y,
                                 (int)Math.Round(bestRect.Width),

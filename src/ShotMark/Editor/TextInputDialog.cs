@@ -1,14 +1,21 @@
-using System.Windows;
-using System.Windows.Controls;
-using System.Windows.Input;
-using System.Windows.Media;
+using System.Threading.Tasks;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.Layout;
+using Avalonia.Media;
+using ShotMark.Platform;
+using ShotMark.UI;
 
 namespace ShotMark.Editor
 {
-    /// <summary>Small multi-line text prompt (used for text/callout annotations and OCR results).</summary>
+    /// <summary>Small multi-line text prompt (used for layer names, sizes and OCR results).</summary>
     public static class TextInputDialog
     {
-        public static string? Show(Window? owner, string title, string initial, bool readOnly = false)
+        /// <summary>The typed text, or null when the dialog was cancelled.</summary>
+        public static Task<string?> ShowAsync(Window? owner, string title, string initial, bool readOnly = false)
         {
             var bg = new SolidColorBrush(Color.FromRgb(0x1F, 0x21, 0x25));
             var fg = new SolidColorBrush(Color.FromRgb(0xE6, 0xE6, 0xE6));
@@ -19,7 +26,6 @@ namespace ShotMark.Editor
                 AcceptsReturn = true,
                 AcceptsTab = false,
                 TextWrapping = TextWrapping.Wrap,
-                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
                 FontSize = 15,
                 MinHeight = 120,
                 IsReadOnly = readOnly,
@@ -30,11 +36,13 @@ namespace ShotMark.Editor
                 BorderBrush = new SolidColorBrush(Color.FromRgb(0x3A, 0x3D, 0x44)),
                 BorderThickness = new Thickness(1),
                 SelectionBrush = new SolidColorBrush(Color.FromRgb(0x3B, 0x82, 0xF6)),
+                VerticalContentAlignment = VerticalAlignment.Top,
             };
+            ScrollViewer.SetVerticalScrollBarVisibility(box, ScrollBarVisibility.Auto);
 
             var ok = new Button { Content = readOnly ? "Fechar" : "OK", MinWidth = 90, Margin = new Thickness(0, 0, 8, 0), Padding = new Thickness(12, 6, 12, 6) };
-            if (Application.Current?.TryFindResource("AccentButton") is Style accent) ok.Style = accent;
-            var cancel = new Button { Content = "Cancelar", MinWidth = 90, IsCancel = true, Padding = new Thickness(12, 6, 12, 6) };
+            if (Res.Theme("AccentButton") is { } accent) ok.Theme = accent;
+            var cancel = new Button { Content = "Cancelar", MinWidth = 90, Padding = new Thickness(12, 6, 12, 6), Margin = new Thickness(0) };
 
             var hint = new TextBlock
             {
@@ -58,6 +66,7 @@ namespace ShotMark.Editor
             root.Children.Add(buttons);
             root.Children.Add(box);
 
+            if (owner != null && !owner.IsVisible) owner = null;
             var win = new Window
             {
                 Title = title,
@@ -68,29 +77,52 @@ namespace ShotMark.Editor
                 MinHeight = 220,
                 Background = bg,
                 Foreground = fg,
+                FontSize = 13,
+                Icon = AppIcon.Window,
                 WindowStartupLocation = owner != null ? WindowStartupLocation.CenterOwner : WindowStartupLocation.CenterScreen,
                 ShowInTaskbar = false,
-                ResizeMode = ResizeMode.CanResizeWithGrip,
+                CanResize = true,
             };
-            if (owner != null && owner.IsVisible) win.Owner = owner;
-            win.SourceInitialized += (_, _) => ShotMark.Native.NativeMethods.UseDarkTitleBar(win);
 
-            ok.Click += (_, _) => win.DialogResult = true;
-            box.PreviewKeyDown += (_, e) =>
+            bool accepted = false;
+            var done = new TaskCompletionSource<string?>();
+            void Accept()
             {
-                if (e.Key == Key.Enter && Keyboard.Modifiers == ModifierKeys.Control)
+                accepted = true;
+                win.Close();
+            }
+
+            ok.Click += (_, _) => Accept();
+            cancel.Click += (_, _) => win.Close();
+            box.AddHandler(InputElement.KeyDownEvent, (_, e) =>
+            {
+                if (e.Key == Key.Enter && (e.KeyModifiers == KeyModifiers.Control || e.KeyModifiers == KeyModifiers.Meta))
                 {
-                    win.DialogResult = true;
+                    Accept();
                     e.Handled = true;
                 }
-            };
-            win.Loaded += (_, _) =>
+            }, RoutingStrategies.Tunnel);
+            // Tunnelling: the text box would otherwise use the first Esc to drop its selection.
+            win.AddHandler(InputElement.KeyDownEvent, (_, e) =>
             {
+                if (e.Key == Key.Escape)
+                {
+                    win.Close();
+                    e.Handled = true;
+                }
+            }, RoutingStrategies.Tunnel);
+            win.Opened += (_, _) =>
+            {
+                PlatformServices.Current.ApplyTraits(win, WindowTraits.DarkTitleBar);
+                win.Activate();
                 box.Focus();
                 if (!readOnly) box.SelectAll();
             };
+            win.Closed += (_, _) => done.TrySetResult(accepted ? box.Text ?? "" : null);
 
-            return win.ShowDialog() == true ? box.Text : null;
+            if (owner != null) _ = win.ShowDialog(owner);
+            else win.Show();
+            return done.Task;
         }
     }
 }

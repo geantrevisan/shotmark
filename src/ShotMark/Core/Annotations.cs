@@ -3,19 +3,20 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text.Json.Serialization;
-using System.Windows;
-using System.Windows.Media;
-using System.Windows.Media.Imaging;
+using Avalonia;
+using Avalonia.Media;
+using Avalonia.Media.Imaging;
+using Avalonia.Media.Immutable;
 
 namespace ShotMark.Core
 {
     /// <summary>Information an annotation may need while rendering (e.g. the base image for pixelation).</summary>
     public sealed class RenderContext
     {
-        public BitmapSource? BaseImage { get; set; }
+        public Bitmap? BaseImage { get; set; }
     }
 
-    /// <summary>A serializable 2D point (System.Windows.Point does not round-trip cleanly through JSON).</summary>
+    /// <summary>A serializable 2D point (Avalonia.Point does not round-trip cleanly through JSON).</summary>
     public sealed class Pt
     {
         public Pt() { }
@@ -67,28 +68,28 @@ namespace ShotMark.Core
         /// <summary>Called when a handle drag ends (e.g. to normalise rectangles).</summary>
         public virtual void EndHandleDrag() { }
 
+        private static readonly ImmutableDashStyle DashPattern = new ImmutableDashStyle(new double[] { 2.2, 1.6 }, 0);
+
         /// <summary>Stroke pen honouring <see cref="Dashed"/>.</summary>
-        protected Pen StrokePen(double thickness, PenLineCap cap = PenLineCap.Round, PenLineJoin join = PenLineJoin.Round)
+        protected IPen StrokePen(double thickness, PenLineCap cap = PenLineCap.Round, PenLineJoin join = PenLineJoin.Round)
         {
-            var pen = new Pen(ColorUtil.Brush(StrokeColor), thickness)
-            {
-                StartLineCap = Dashed ? PenLineCap.Flat : cap,
-                EndLineCap = Dashed ? PenLineCap.Flat : cap,
-                DashCap = PenLineCap.Round,
-                LineJoin = join,
-            };
-            if (Dashed) pen.DashStyle = new DashStyle(new double[] { 2.2, 1.6 }, 0);
-            pen.Freeze();
-            return pen;
+            // Dashes have round ends (a pen has one cap for everything here, so a dashed line ends round too).
+            return Dashed
+                ? new ImmutablePen(ColorUtil.Brush(StrokeColor), thickness, DashPattern, PenLineCap.Round, join)
+                : new ImmutablePen(ColorUtil.Brush(StrokeColor), thickness, null, cap, join);
         }
 
         /// <summary>Renders the layer applying its opacity. Use this instead of calling Render directly.</summary>
         public void Draw(DrawingContext dc, RenderContext ctx)
         {
-            bool fade = Opacity < 0.999;
-            if (fade) dc.PushOpacity(Math.Max(0.05, Opacity));
-            Render(dc, ctx);
-            if (fade) dc.Pop();
+            if (Opacity < 0.999)
+            {
+                using (dc.PushOpacity(Math.Max(0.05, Opacity))) Render(dc, ctx);
+            }
+            else
+            {
+                Render(dc, ctx);
+            }
         }
 
         /// <summary>Maps every geometric point (used by rotate / flip / resize / border).</summary>
@@ -101,7 +102,7 @@ namespace ShotMark.Core
         }
 
         [JsonIgnore]
-        public System.Windows.Media.Color StrokeColor => ColorUtil.Parse(ColorHex);
+        public Color StrokeColor => ColorUtil.Parse(ColorHex);
 
         /// <summary>Human readable type, used for default layer names.</summary>
         [JsonIgnore]
@@ -119,38 +120,52 @@ namespace ShotMark.Core
             return oneLine.Length <= max ? oneLine : oneLine.Substring(0, max - 1) + "…";
         }
 
+        /// <summary>Bounding box (a zero-sized rectangle at the origin when there is nothing to bound).</summary>
         public abstract Rect GetBounds();
         public abstract void Offset(double dx, double dy);
         public abstract void Render(DrawingContext dc, RenderContext ctx);
 
         public virtual bool HitTest(Point p)
         {
-            var b = GetBounds();
             double pad = Thickness / 2 + 5;
-            b.Inflate(pad, pad);
-            return b.Contains(p);
+            return GetBounds().Inflate(pad).Contains(p);
         }
 
-        protected Pen MakePen(System.Windows.Media.Color color, double thickness, PenLineCap cap = PenLineCap.Round, PenLineJoin join = PenLineJoin.Round)
-        {
-            var pen = new Pen(ColorUtil.Brush(color), thickness)
-            {
-                StartLineCap = cap,
-                EndLineCap = cap,
-                LineJoin = join,
-            };
-            pen.Freeze();
-            return pen;
-        }
+        protected IPen MakePen(Color color, double thickness, PenLineCap cap = PenLineCap.Round, PenLineJoin join = PenLineJoin.Round) =>
+            new ImmutablePen(ColorUtil.Brush(color), thickness, null, cap, join);
+
+        /// <summary>Bilinear sampling, as WPF scales bitmaps by default.</summary>
+        protected static readonly RenderOptions Smooth = new RenderOptions { BitmapInterpolationMode = BitmapInterpolationMode.LowQuality };
+
+        /// <summary>Nearest-neighbour sampling (hard pixel blocks).</summary>
+        protected static readonly RenderOptions Nearest = new RenderOptions { BitmapInterpolationMode = BitmapInterpolationMode.None };
 
         internal static double DistanceToSegment(Point p, Point a, Point b)
         {
-            Vector ab = b - a;
-            double len2 = ab.LengthSquared;
-            if (len2 < 1e-9) return (p - a).Length;
-            double t = Math.Max(0, Math.Min(1, Vector.Multiply(p - a, ab) / len2));
+            Vector ab = Geo.Diff(b, a);
+            double len2 = ab.SquaredLength;
+            if (len2 < 1e-9) return Geo.Diff(p, a).Length;
+            double t = Math.Max(0, Math.Min(1, Geo.Dot(Geo.Diff(p, a), ab) / len2));
             Point proj = a + ab * t;
-            return (p - proj).Length;
+            return Geo.Diff(p, proj).Length;
+        }
+
+        /// <summary>
+        /// The pixels of the base image that <paramref name="area"/> covers (null when it lies outside the image
+        /// or is thinner than a pixel).
+        /// </summary>
+        protected static PixelRect? CoveredPixels(Rect area, Bitmap img)
+        {
+            int iw = img.PixelSize.Width, ih = img.PixelSize.Height;
+            var r = area.Intersect(new Rect(0, 0, iw, ih));
+            if (r.Width < 1 || r.Height < 1) return null;
+
+            int x = (int)Math.Floor(r.X), y = (int)Math.Floor(r.Y);
+            int w = Math.Max(1, (int)Math.Ceiling(r.Width)), h = Math.Max(1, (int)Math.Ceiling(r.Height));
+            if (x + w > iw) w = iw - x;
+            if (y + h > ih) h = ih - y;
+            if (w < 1 || h < 1) return null;
+            return new PixelRect(x, y, w, h);
         }
     }
 
@@ -164,7 +179,7 @@ namespace ShotMark.Core
 
         [JsonIgnore] public Point P1 => new Point(X1, Y1);
         [JsonIgnore] public Point P2 => new Point(X2, Y2);
-        [JsonIgnore] public Rect Area => new Rect(P1, P2);
+        [JsonIgnore] public Rect Area => Geo.RectFrom(P1, P2);
 
         public void SetStart(Point p) { X1 = p.X; Y1 = p.Y; X2 = p.X; Y2 = p.Y; }
         public void SetEnd(Point p) { X2 = p.X; Y2 = p.Y; }
@@ -224,7 +239,7 @@ namespace ShotMark.Core
         }
 
         [JsonIgnore]
-        public double Length => (P2 - P1).Length;
+        public double Length => Geo.Diff(P2, P1).Length;
     }
 
     public sealed class LineAnnotation : TwoPointAnnotation
@@ -257,9 +272,9 @@ namespace ShotMark.Core
         {
             get
             {
-                var v = P2 - P1;
+                var v = Geo.Diff(P2, P1);
                 if (v.Length < 1e-6) return new Vector(0, -1);
-                v.Normalize();
+                v = Geo.Unit(v);
                 return new Vector(-v.Y, v.X);
             }
         }
@@ -277,26 +292,26 @@ namespace ShotMark.Core
         {
             if (index == 2)
             {
-                Curve = Vector.Multiply(p - Mid, Normal);
+                Curve = Geo.Dot(Geo.Diff(p, Mid), Normal);
                 return;
             }
             // Keep the bend's absolute position while an end moves.
             var bend = Mid + Normal * Curve;
             base.DragHandle(index, p);
-            Curve = Vector.Multiply(bend - Mid, Normal);
+            Curve = Geo.Dot(Geo.Diff(bend, Mid), Normal);
         }
 
         public override void TransformPoints(Func<Point, Point> map)
         {
             var bend = map(Mid + Normal * Curve);
             base.TransformPoints(map);
-            Curve = Vector.Multiply(bend - Mid, Normal);
+            Curve = Geo.Dot(Geo.Diff(bend, Mid), Normal);
         }
 
         public override Rect GetBounds()
         {
             var r = Area;
-            if (IsCurved) r.Union(Mid + Normal * Curve);
+            if (IsCurved) r = Geo.Union(r, Mid + Normal * Curve);
             return r;
         }
 
@@ -318,10 +333,8 @@ namespace ShotMark.Core
             var brush = ColorUtil.Brush(StrokeColor);
 
             // Direction of the line arriving at each end.
-            Vector endDir = IsCurved ? P2 - Control : P2 - P1;
-            Vector startDir = IsCurved ? P1 - Control : P1 - P2;
-            endDir.Normalize();
-            startDir.Normalize();
+            Vector endDir = Geo.Unit(IsCurved ? Geo.Diff(P2, Control) : Geo.Diff(P2, P1));
+            Vector startDir = Geo.Unit(IsCurved ? Geo.Diff(P1, Control) : Geo.Diff(P1, P2));
 
             // Stop the shaft inside the heads so its square end never pokes out.
             Point shaftEnd = P2 - endDir * (head * 0.6);
@@ -330,18 +343,18 @@ namespace ShotMark.Core
             var shaft = new StreamGeometry();
             using (var gc = shaft.Open())
             {
-                gc.BeginFigure(shaftStart, false, false);
-                if (IsCurved) gc.QuadraticBezierTo(Control, shaftEnd, true, true);
-                else gc.LineTo(shaftEnd, true, true);
+                gc.BeginFigure(shaftStart, false);
+                if (IsCurved) gc.QuadraticBezierTo(Control, shaftEnd);
+                else gc.LineTo(shaftEnd);
+                gc.EndFigure(false);
             }
-            shaft.Freeze();
             dc.DrawGeometry(null, StrokePen(Thickness), shaft);
 
             DrawHead(dc, brush, P2, endDir, head);
             if (DoubleHead) DrawHead(dc, brush, P1, startDir, head);
         }
 
-        private static void DrawHead(DrawingContext dc, Brush brush, Point tip, Vector dir, double head)
+        private static void DrawHead(DrawingContext dc, IBrush brush, Point tip, Vector dir, double head)
         {
             var n = new Vector(-dir.Y, dir.X);
             double half = head * 0.55;
@@ -349,11 +362,11 @@ namespace ShotMark.Core
             var g = new StreamGeometry();
             using (var gc = g.Open())
             {
-                gc.BeginFigure(tip, true, true);
-                gc.LineTo(basePt + n * half, true, true);
-                gc.LineTo(basePt - n * half, true, true);
+                gc.BeginFigure(tip, true);
+                gc.LineTo(basePt + n * half);
+                gc.LineTo(basePt - n * half);
+                gc.EndFigure(true);
             }
-            g.Freeze();
             dc.DrawGeometry(brush, null, g);
         }
 
@@ -387,11 +400,9 @@ namespace ShotMark.Core
         {
             if (Filled) return base.HitTest(p);
             // Hit only near the outline so objects underneath stay selectable.
-            var outer = Area; double pad = Thickness / 2 + 6;
-            outer.Inflate(pad, pad);
-            if (!outer.Contains(p)) return false;
-            var inner = Area; inner.Inflate(-pad, -pad);
-            return inner.IsEmpty || !inner.Contains(p);
+            double pad = Thickness / 2 + 6;
+            if (!Area.Inflate(pad).Contains(p)) return false;
+            return !(Geo.Deflate(Area, pad) is Rect inner) || !inner.Contains(p);
         }
     }
 
@@ -422,24 +433,15 @@ namespace ShotMark.Core
             BlockSize = Math.Max(2, BlockSize * factor);
         }
 
-        private ImageSource? _cache;
+        private Bitmap? _cache;
         private string? _cacheKey;
-        private BitmapSource? _cacheImage;
+        private Bitmap? _cacheImage;
 
         public override void Render(DrawingContext dc, RenderContext ctx)
         {
             var img = ctx.BaseImage;
             if (img == null) return;
-
-            var r = Area;
-            r.Intersect(new Rect(0, 0, img.PixelWidth, img.PixelHeight));
-            if (r.IsEmpty || r.Width < 1 || r.Height < 1) return;
-
-            var ir = new Int32Rect((int)Math.Floor(r.X), (int)Math.Floor(r.Y),
-                Math.Max(1, (int)Math.Ceiling(r.Width)), Math.Max(1, (int)Math.Ceiling(r.Height)));
-            if (ir.X + ir.Width > img.PixelWidth) ir.Width = img.PixelWidth - ir.X;
-            if (ir.Y + ir.Height > img.PixelHeight) ir.Height = img.PixelHeight - ir.Y;
-            if (ir.Width < 1 || ir.Height < 1) return;
+            if (!(CoveredPixels(Area, img) is PixelRect ir)) return;
 
             string key = $"{ir.X},{ir.Y},{ir.Width},{ir.Height},{BlockSize}";
             if (_cache == null || _cacheKey != key || !ReferenceEquals(_cacheImage, img))
@@ -447,22 +449,15 @@ namespace ShotMark.Core
                 double block = Math.Max(2, BlockSize);
                 int sw = Math.Max(1, (int)Math.Ceiling(ir.Width / block));
                 int sh = Math.Max(1, (int)Math.Ceiling(ir.Height / block));
-                var crop = new CroppedBitmap(img, ir);
-                var small = new TransformedBitmap(crop, new ScaleTransform((double)sw / ir.Width, (double)sh / ir.Height));
-                small.Freeze();
-                _cache = small;
+                _cache = ImageUtil.Downsample(img, ir, sw, sh);
                 _cacheKey = key;
                 _cacheImage = img;
             }
 
-            var group = new DrawingGroup();
-            RenderOptions.SetBitmapScalingMode(group, BitmapScalingMode.NearestNeighbor);
-            using (var gc = group.Open())
+            using (dc.PushRenderOptions(Nearest))
             {
-                gc.DrawImage(_cache, new Rect(ir.X, ir.Y, ir.Width, ir.Height));
+                dc.DrawImage(_cache, new Rect(ir.X, ir.Y, ir.Width, ir.Height));
             }
-            group.Freeze();
-            dc.DrawDrawing(group);
         }
     }
 
@@ -480,13 +475,11 @@ namespace ShotMark.Core
 
         public override Rect GetBounds()
         {
-            if (Points.Count == 0) return Rect.Empty;
+            if (Points.Count == 0) return default;
             double minX = Points.Min(p => p.X), minY = Points.Min(p => p.Y);
             double maxX = Points.Max(p => p.X), maxY = Points.Max(p => p.Y);
-            var r = new Rect(new Point(minX, minY), new Point(maxX, maxY));
-            double t = EffectiveThickness / 2;
-            r.Inflate(t, t);
-            return r;
+            var r = Geo.RectFrom(new Point(minX, minY), new Point(maxX, maxY));
+            return r.Inflate(EffectiveThickness / 2);
         }
 
         public override void Offset(double dx, double dy)
@@ -521,17 +514,17 @@ namespace ShotMark.Core
             var g = new StreamGeometry();
             using (var gc = g.Open())
             {
-                gc.BeginFigure(Points[0].ToPoint(), false, false);
-                gc.PolyLineTo(Points.Skip(1).Select(p => p.ToPoint()).ToList(), true, true);
+                gc.BeginFigure(Points[0].ToPoint(), false);
+                for (int i = 1; i < Points.Count; i++) gc.LineTo(Points[i].ToPoint());
+                gc.EndFigure(false);
             }
-            g.Freeze();
             dc.DrawGeometry(null, pen, g);
         }
 
         public override bool HitTest(Point p)
         {
             double tol = EffectiveThickness / 2 + 5;
-            if (Points.Count == 1) return (Points[0].ToPoint() - p).Length <= tol;
+            if (Points.Count == 1) return Geo.Diff(Points[0].ToPoint(), p).Length <= tol;
             for (int i = 1; i < Points.Count; i++)
             {
                 if (DistanceToSegment(p, Points[i - 1].ToPoint(), Points[i].ToPoint()) <= tol) return true;
@@ -551,7 +544,7 @@ namespace ShotMark.Core
         public string Text { get; set; } = "";
         public double FontSize { get; set; } = 24;
         public bool Callout { get; set; }
-        public string FontFamilyName { get; set; } = "Segoe UI";
+        public string FontFamilyName { get; set; } = Fonts.DefaultFamilyName;
         public bool Bold { get; set; } = true;
         public bool Italic { get; set; }
 
@@ -561,14 +554,15 @@ namespace ShotMark.Core
 
         [JsonIgnore] public double Padding => Math.Round(FontSize * 0.45);
 
+        /// <summary>The font actually used (the default font when the document's family is not installed here).</summary>
         [JsonIgnore]
-        public Typeface Typeface => new Typeface(new FontFamily(string.IsNullOrWhiteSpace(FontFamilyName) ? "Segoe UI" : FontFamilyName),
-            Italic ? FontStyles.Italic : FontStyles.Normal, Bold ? FontWeights.SemiBold : FontWeights.Normal, FontStretches.Normal);
+        public Typeface Typeface => Fonts.Typeface(string.IsNullOrWhiteSpace(FontFamilyName) ? Fonts.DefaultFamilyName : FontFamilyName,
+            Bold ? FontWeight.SemiBold : FontWeight.Normal, Italic ? FontStyle.Italic : FontStyle.Normal);
 
-        private FormattedText Build(Brush brush)
+        private FormattedText Build(IBrush brush)
         {
             return new FormattedText(string.IsNullOrEmpty(Text) ? " " : Text, CultureInfo.CurrentUICulture,
-                FlowDirection.LeftToRight, Typeface, FontSize, brush, 1.0);
+                FlowDirection.LeftToRight, Typeface, Math.Max(1, FontSize), brush);
         }
 
         /// <summary>Box around the text (without the pointer).</summary>
@@ -584,7 +578,7 @@ namespace ShotMark.Core
         public override Rect GetBounds()
         {
             var r = GetBox();
-            if (Callout && TailX.HasValue && TailY.HasValue) r.Union(new Point(TailX.Value, TailY.Value));
+            if (Callout && TailX.HasValue && TailY.HasValue) r = Geo.Union(r, new Point(TailX.Value, TailY.Value));
             return r;
         }
 
@@ -633,7 +627,7 @@ namespace ShotMark.Core
             if (box.Contains(tail)) return shape;
 
             var c = new Point(box.X + box.Width / 2, box.Y + box.Height / 2);
-            Vector d = tail - c;
+            Vector d = Geo.Diff(tail, c);
             double baseHalf = Math.Max(6, Math.Min(box.Width, box.Height) * 0.22);
             Point a, b;
             // Pick the side of the box facing the tail.
@@ -652,11 +646,11 @@ namespace ShotMark.Core
             var tri = new StreamGeometry();
             using (var gc = tri.Open())
             {
-                gc.BeginFigure(a, true, true);
-                gc.LineTo(tail, true, true);
-                gc.LineTo(b, true, true);
+                gc.BeginFigure(a, true);
+                gc.LineTo(tail);
+                gc.LineTo(b);
+                gc.EndFigure(true);
             }
-            tri.Freeze();
             return new CombinedGeometry(GeometryCombineMode.Union, shape, tri);
         }
 
@@ -675,8 +669,8 @@ namespace ShotMark.Core
                 // A soft halo keeps text legible over busy screenshots.
                 var ft = Build(ColorUtil.Brush(color));
                 var outline = ft.BuildGeometry(new Point(X, Y));
-                var haloColor = ColorUtil.IsLight(color) ? System.Windows.Media.Color.FromArgb(150, 0, 0, 0) : System.Windows.Media.Color.FromArgb(170, 255, 255, 255);
-                dc.DrawGeometry(null, MakePen(haloColor, Math.Max(2, FontSize / 9)), outline);
+                var haloColor = ColorUtil.IsLight(color) ? Color.FromArgb(150, 0, 0, 0) : Color.FromArgb(170, 255, 255, 255);
+                if (outline != null) dc.DrawGeometry(null, MakePen(haloColor, Math.Max(2, FontSize / 9)), outline);
                 dc.DrawText(ft, new Point(X, Y));
             }
         }
@@ -716,16 +710,13 @@ namespace ShotMark.Core
             dc.DrawEllipse(ColorUtil.Brush(color), MakePen(Colors.White, Math.Max(2, Radius / 8)), center, Radius, Radius);
 
             var fg = ColorUtil.IsLight(color) ? Brushes.Black : Brushes.White;
-            var typeface = new Typeface(new FontFamily("Segoe UI"), FontStyles.Normal, FontWeights.Bold, FontStretches.Normal);
+            var typeface = Fonts.Typeface(Fonts.DefaultFamilyName, FontWeight.Bold);
             var ft = new FormattedText(Number.ToString(CultureInfo.InvariantCulture), CultureInfo.InvariantCulture,
-                FlowDirection.LeftToRight, typeface, Radius * 1.1, fg, 1.0);
+                FlowDirection.LeftToRight, typeface, Math.Max(1, Radius * 1.1), fg);
             dc.DrawText(ft, new Point(X - ft.Width / 2, Y - ft.Height / 2));
         }
     }
-}
 
-namespace ShotMark.Core
-{
     /// <summary>Smooth blur of the area underneath (downscale + bilinear upscale).</summary>
     public sealed class BlurAnnotation : TwoPointAnnotation
     {
@@ -733,9 +724,9 @@ namespace ShotMark.Core
 
         public double Strength { get; set; } = 10;
 
-        private ImageSource? _cache;
+        private Bitmap? _cache;
         private string? _cacheKey;
-        private BitmapSource? _cacheImage;
+        private Bitmap? _cacheImage;
 
         public override void ScaleSizes(double factor)
         {
@@ -747,16 +738,7 @@ namespace ShotMark.Core
         {
             var img = ctx.BaseImage;
             if (img == null) return;
-
-            var r = Area;
-            r.Intersect(new Rect(0, 0, img.PixelWidth, img.PixelHeight));
-            if (r.IsEmpty || r.Width < 1 || r.Height < 1) return;
-
-            var ir = new Int32Rect((int)Math.Floor(r.X), (int)Math.Floor(r.Y),
-                Math.Max(1, (int)Math.Ceiling(r.Width)), Math.Max(1, (int)Math.Ceiling(r.Height)));
-            if (ir.X + ir.Width > img.PixelWidth) ir.Width = img.PixelWidth - ir.X;
-            if (ir.Y + ir.Height > img.PixelHeight) ir.Height = img.PixelHeight - ir.Y;
-            if (ir.Width < 1 || ir.Height < 1) return;
+            if (!(CoveredPixels(Area, img) is PixelRect ir)) return;
 
             string key = $"{ir.X},{ir.Y},{ir.Width},{ir.Height},{Strength}";
             if (_cache == null || _cacheKey != key || !ReferenceEquals(_cacheImage, img))
@@ -764,24 +746,17 @@ namespace ShotMark.Core
                 double k = Math.Max(2, Strength);
                 int sw = Math.Max(1, (int)Math.Ceiling(ir.Width / k));
                 int sh = Math.Max(1, (int)Math.Ceiling(ir.Height / k));
-                var crop = new CroppedBitmap(img, ir);
-                var small = new TransformedBitmap(crop, new ScaleTransform((double)sw / ir.Width, (double)sh / ir.Height));
-                small.Freeze();
-                _cache = small;
+                _cache = ImageUtil.Downsample(img, ir, sw, sh);
                 _cacheKey = key;
                 _cacheImage = img;
             }
 
-            var group = new DrawingGroup();
-            RenderOptions.SetBitmapScalingMode(group, BitmapScalingMode.Linear);
-            using (var gc = group.Open())
+            var dest = new Rect(ir.X, ir.Y, ir.Width, ir.Height);
+            using (dc.PushClip(dest))
+            using (dc.PushRenderOptions(Smooth))
             {
-                gc.PushClip(new RectangleGeometry(new Rect(ir.X, ir.Y, ir.Width, ir.Height)));
-                gc.DrawImage(_cache, new Rect(ir.X, ir.Y, ir.Width, ir.Height));
-                gc.Pop();
+                dc.DrawImage(_cache, dest);
             }
-            group.Freeze();
-            dc.DrawDrawing(group);
         }
     }
 
@@ -797,26 +772,21 @@ namespace ShotMark.Core
         {
             var img = ctx.BaseImage;
             if (img == null) return;
-            var full = new Rect(0, 0, img.PixelWidth, img.PixelHeight);
+            var full = new Rect(0, 0, img.PixelSize.Width, img.PixelSize.Height);
             var hole = new RectangleGeometry(Area, 6, 6);
             var dim = new CombinedGeometry(GeometryCombineMode.Exclude, new RectangleGeometry(full), hole);
-            var brush = ColorUtil.Brush(System.Windows.Media.Color.FromArgb((byte)(255 * Math.Max(0, Math.Min(1, Dim))), 0, 0, 0));
+            var brush = ColorUtil.Brush(Color.FromArgb((byte)(255 * Math.Max(0, Math.Min(1, Dim))), 0, 0, 0));
             dc.DrawGeometry(brush, null, dim);
-            dc.DrawGeometry(null, MakePen(System.Windows.Media.Color.FromArgb(200, 255, 255, 255), 1.5), hole);
+            dc.DrawGeometry(null, MakePen(Color.FromArgb(200, 255, 255, 255), 1.5), hole);
         }
 
         public override bool HitTest(Point p)
         {
             // Only the frame is grabbable, so whatever is inside stays editable.
-            var outer = Area; outer.Inflate(8, 8);
-            var inner = Area; inner.Inflate(-8, -8);
-            return outer.Contains(p) && (inner.IsEmpty || !inner.Contains(p));
+            return Area.Inflate(8).Contains(p) && (!(Geo.Deflate(Area, 8) is Rect inner) || !inner.Contains(p));
         }
     }
-}
 
-namespace ShotMark.Core
-{
     /// <summary>Round magnifying glass that enlarges the area it covers.</summary>
     public sealed class MagnifyAnnotation : TwoPointAnnotation
     {
@@ -830,12 +800,14 @@ namespace ShotMark.Core
             var r = Area;
             if (img == null || r.Width < 4 || r.Height < 4) return;
             var c = new Point(r.X + r.Width / 2, r.Y + r.Height / 2);
-            var circle = new EllipseGeometry(c, r.Width / 2, r.Height / 2);
+            var circle = new EllipseGeometry { Center = c, RadiusX = r.Width / 2, RadiusY = r.Height / 2 };
 
-            dc.PushClip(circle);
             double z = Math.Max(1.1, Zoom);
-            dc.DrawImage(img, new Rect(c.X - c.X * z, c.Y - c.Y * z, img.PixelWidth * z, img.PixelHeight * z));
-            dc.Pop();
+            using (dc.PushGeometryClip(circle))
+            using (dc.PushRenderOptions(Smooth))
+            {
+                dc.DrawImage(img, new Rect(c.X - c.X * z, c.Y - c.Y * z, img.PixelSize.Width * z, img.PixelSize.Height * z));
+            }
             dc.DrawGeometry(null, MakePen(StrokeColor, Math.Max(2, Thickness)), circle);
         }
 
@@ -893,7 +865,7 @@ namespace ShotMark.Core
             Size = Math.Max(14, 2 * Math.Max(Math.Abs(p.X - X), Math.Abs(p.Y - Y)));
         }
 
-        private static System.Windows.Media.Color C(byte r, byte g, byte b) => System.Windows.Media.Color.FromRgb(r, g, b);
+        private static Color C(byte r, byte g, byte b) => Color.FromRgb(r, g, b);
 
         public override void Render(DrawingContext dc, RenderContext ctx)
         {
@@ -907,11 +879,11 @@ namespace ShotMark.Core
                     var tri = new StreamGeometry();
                     using (var gc = tri.Open())
                     {
-                        gc.BeginFigure(new Point(X, Y - r), true, true);
-                        gc.LineTo(new Point(X + r, Y + r * 0.85), true, true);
-                        gc.LineTo(new Point(X - r, Y + r * 0.85), true, true);
+                        gc.BeginFigure(new Point(X, Y - r), true);
+                        gc.LineTo(new Point(X + r, Y + r * 0.85));
+                        gc.LineTo(new Point(X - r, Y + r * 0.85));
+                        gc.EndFigure(true);
                     }
-                    tri.Freeze();
                     dc.DrawGeometry(ColorUtil.Brush(C(0xF5, 0xB0, 0x0B)), MakePen(Colors.White, Math.Max(2, Size / 16), PenLineCap.Round, PenLineJoin.Round), tri);
                     var mark = MakePen(C(0x1F, 0x21, 0x25), Math.Max(2, Size / 10));
                     dc.DrawLine(mark, new Point(X, Y - r * 0.35), new Point(X, Y + r * 0.25));
@@ -928,10 +900,10 @@ namespace ShotMark.Core
                             double ang = -Math.PI / 2 + i * Math.PI / 5;
                             double rad = i % 2 == 0 ? r : r * 0.45;
                             var pt = new Point(X + Math.Cos(ang) * rad, Y + Math.Sin(ang) * rad);
-                            if (i == 0) gc.BeginFigure(pt, true, true); else gc.LineTo(pt, true, true);
+                            if (i == 0) gc.BeginFigure(pt, true); else gc.LineTo(pt);
                         }
+                        gc.EndFigure(true);
                     }
-                    star.Freeze();
                     dc.DrawGeometry(ColorUtil.Brush(C(0xFA, 0xCC, 0x15)), MakePen(Colors.White, Math.Max(2, Size / 18), PenLineCap.Round, PenLineJoin.Round), star);
                     break;
                 }
@@ -951,11 +923,11 @@ namespace ShotMark.Core
                         var g = new StreamGeometry();
                         using (var gc = g.Open())
                         {
-                            gc.BeginFigure(new Point(X - k, Y + k * 0.05), false, false);
-                            gc.LineTo(new Point(X - k * 0.25, Y + k * 0.75), true, true);
-                            gc.LineTo(new Point(X + k, Y - k * 0.65), true, true);
+                            gc.BeginFigure(new Point(X - k, Y + k * 0.05), false);
+                            gc.LineTo(new Point(X - k * 0.25, Y + k * 0.75));
+                            gc.LineTo(new Point(X + k, Y - k * 0.65));
+                            gc.EndFigure(false);
                         }
-                        g.Freeze();
                         dc.DrawGeometry(null, white, g);
                     }
                     else if (Kind == "cross")
@@ -966,8 +938,8 @@ namespace ShotMark.Core
                     else
                     {
                         string glyph = Kind == "info" ? "i" : "?";
-                        var tf = new Typeface(new FontFamily("Segoe UI"), FontStyles.Normal, FontWeights.Bold, FontStretches.Normal);
-                        var ft = new FormattedText(glyph, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, tf, Size * 0.62, Brushes.White, 1.0);
+                        var tf = Fonts.Typeface(Fonts.DefaultFamilyName, FontWeight.Bold);
+                        var ft = new FormattedText(glyph, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, tf, Math.Max(1, Size * 0.62), Brushes.White);
                         dc.DrawText(ft, new Point(X - ft.Width / 2, Y - ft.Height / 2));
                     }
                     break;

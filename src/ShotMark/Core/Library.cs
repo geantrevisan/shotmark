@@ -2,13 +2,13 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Windows.Media.Imaging;
+using Avalonia.Media.Imaging;
 
 namespace ShotMark.Core
 {
     public sealed class LibraryItem
     {
-        public LibraryItem(string path, DateTime modified, BitmapSource? thumbnail)
+        public LibraryItem(string path, DateTime modified, Bitmap? thumbnail)
         {
             Path = path;
             Modified = modified;
@@ -17,7 +17,7 @@ namespace ShotMark.Core
 
         public string Path { get; }
         public DateTime Modified { get; }
-        public BitmapSource? Thumbnail { get; }
+        public Bitmap? Thumbnail { get; }
         public string Title => Modified.ToString("dd/MM HH:mm:ss");
 
         public string FileName => System.IO.Path.GetFileNameWithoutExtension(Path);
