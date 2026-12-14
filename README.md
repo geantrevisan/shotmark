@@ -1,9 +1,9 @@
 # ShotMark
 
-[![.NET 8](https://img.shields.io/badge/.NET-8-512BD4)](https://dotnet.microsoft.com/) ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6) [![Release](https://img.shields.io/github/v/release/geantrevisan/shotmark)](https://github.com/geantrevisan/shotmark/releases/latest)
+[![.NET 8](https://img.shields.io/badge/.NET-8-512BD4)](https://dotnet.microsoft.com/) ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6) ![Linux](https://img.shields.io/badge/Linux-X11%20%7C%20Wayland-FCC624) ![macOS](https://img.shields.io/badge/macOS-12%2B-000000) [![Release](https://img.shields.io/github/v/release/geantrevisan/shotmark)](https://github.com/geantrevisan/shotmark/releases/latest)
 
 
-ShotMark é uma ferramenta de captura e anotação de tela para Windows, escrita em C# / .NET 8 (WPF). O código foi escrito do zero, sem usar código ou recursos de nenhum produto comercial.
+ShotMark é uma ferramenta de captura e anotação de tela para **Windows, Linux e macOS**, escrita em C# / .NET 8 com [Avalonia](https://avaloniaui.net/). A interface é uma só nos três sistemas; a captura, os atalhos globais, o OCR e a gravação usam os recursos nativos de cada um. O código foi escrito do zero, sem usar código ou recursos de nenhum produto comercial.
 
 <p align="center">
   <img src="docs/demo.gif" alt="Demonstração do ShotMark: passos numerados, seta, balão, desfoque, carimbo e lupa" width="900">
@@ -25,37 +25,74 @@ ShotMark é uma ferramenta de captura e anotação de tela para Windows, escrita
 
 Baixe a versão mais recente em **[Releases](https://github.com/geantrevisan/shotmark/releases/latest)**:
 
-| Arquivo | Para quem |
-|---|---|
-| `ShotMark-Setup-<versão>.exe` | Instalador (recomendado): atalho no Menu Iniciar, opção de iniciar com o Windows e desinstalador. Não precisa de administrador. |
-| `ShotMark-<versão>-win-x64-portable.zip` | Versão portátil: descompacte e execute `ShotMark.exe`. |
+| Arquivo | Sistema | Para quem |
+|---|---|---|
+| `ShotMark-Setup-<versão>.exe` | Windows | Instalador (recomendado): atalho no Menu Iniciar, opção de iniciar com o Windows e desinstalador. Não precisa de administrador. |
+| `ShotMark-<versão>-win-x64-portable.zip` | Windows | Versão portátil: descompacte e execute `ShotMark.exe`. |
+| `ShotMark-<versão>-linux-x64.tar.gz` / `-linux-arm64.tar.gz` | Linux | Descompacte e rode `./install.sh` (instala em `~/.local/share/ShotMark` e cria o atalho no menu; `./install.sh --remove` desinstala). Também dá para rodar `./ShotMark` direto. |
+| `ShotMark-<versão>-macos-arm64.zip` / `-macos-x64.zip` | macOS | Descompacte e arraste o `ShotMark.app` para Aplicativos (arm64 = Apple Silicon, x64 = Intel). |
 
-Não é preciso instalar o .NET: o executável já inclui tudo. Requer Windows 10 (1809+) ou Windows 11, 64 bits.
+Não é preciso instalar o .NET: o executável já inclui tudo.
+
+### Windows
+
+Requer Windows 10 (1809+) ou Windows 11, 64 bits.
 
 > Na primeira execução o Windows SmartScreen pode avisar "editor desconhecido", porque o executável não tem assinatura digital. Clique em **Mais informações → Executar assim mesmo**.
 
-## Requisitos
+### Linux
 
-- Windows 10 (1809+) ou Windows 11
-- [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0) (ou Visual Studio 2022 17.8+ com a carga ".NET desktop development")
+Funciona em X11 (completo) e em Wayland (com limitações, veja abaixo). Pacotes opcionais:
+
+| Pacote | Para quê |
+|---|---|
+| `ffmpeg` | Gravação de tela em MP4 (sem ele, só GIF) |
+| `tesseract-ocr` + `tesseract-ocr-por` | Extrair texto (OCR) e busca por texto na biblioteca |
+| `xdg-desktop-portal` (+ backend GNOME/KDE) ou `grim` | Captura no Wayland |
+| `wl-clipboard` | Área de transferência no Wayland |
+| `at-spi2-core` | Detecção de botões e campos (captura inteligente) |
+
+```bash
+sudo apt install ffmpeg tesseract-ocr tesseract-ocr-por wl-clipboard
+```
+
+- **Print Screen no GNOME/KDE:** o ambiente costuma reservar a tecla para a própria captura. Remova o atalho do sistema (GNOME: *Configurações › Teclado › Atalhos › Capturas de tela*; KDE: *Atalhos › Spectacle*) ou use **Ctrl+Shift+X**.
+- **Wayland:** o Wayland não permite atalhos globais nem enxergar as janelas de outros programas. A captura usa o portal do sistema (pode pedir permissão) e a detecção de janelas/elementos fica desligada. Crie um atalho de teclado no seu ambiente apontando para `ShotMark --capture` (também aceita `--window` e `--fullscreen`). Se o app já estiver aberto, o comando só pede a captura para ele.
+- A bandeja precisa de um ambiente com suporte a ícones de status (no GNOME, a extensão *AppIndicator*).
+
+### macOS
+
+Requer macOS 12 ou mais novo.
+
+- O app não tem assinatura da Apple. Na primeira vez, clique com o botão direito no `ShotMark.app` › **Abrir** (ou rode `xattr -dr com.apple.quarantine /Applications/ShotMark.app`).
+- Dê as permissões em *Ajustes do Sistema › Privacidade e Segurança*: **Gravação de Tela** (obrigatória para capturar) e **Acessibilidade** (detecção de elementos, captura com rolagem). Depois de conceder, abra o ShotMark de novo.
+- Não existe tecla Print Screen no Mac: o ShotMark usa **F13** no lugar dela, além de **Ctrl+Shift+X**.
+- O OCR usa o Vision do próprio macOS. Para gravar MP4 instale o `ffmpeg` (`brew install ffmpeg`); sem ele, só GIF.
 
 ## Compilar e executar
 
-```powershell
-cd ShotMark
+Precisa do [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0) em qualquer um dos três sistemas.
+
+```bash
 dotnet build -c Release
 dotnet run --project src/ShotMark
 ```
 
+O projeto escolhe o alvo sozinho: no Windows compila `net8.0-windows10.0.19041.0` (com o backend Windows); no Linux e no macOS, `net8.0` (com os backends Linux e macOS). Para compilar a versão Windows a partir de outro sistema, use `-r win-x64 -p:EnableWindowsTargeting=true`.
+
 Para gerar um executável único:
 
-```powershell
-dotnet publish src/ShotMark -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -o publish
+```bash
+dotnet publish src/ShotMark -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o publish
+dotnet publish src/ShotMark -c Release -r linux-x64 --self-contained true -p:PublishSingleFile=true -o publish
+dotnet publish src/ShotMark -c Release -r osx-arm64 --self-contained true -p:PublishSingleFile=true -o publish
 ```
+
+Outras opções de linha de comando: `--tray` (abre só na bandeja), `--capture`, `--window`, `--fullscreen` e `--platform-test` (mostra o que o backend do sistema conseguiu detectar: monitores, janelas, OCR, gravação, atalhos).
 
 ## Configurações (engrenagem no editor, Ctrl+, ou menu da bandeja)
 
-- **Geral**: iniciar com o Windows, iniciar na bandeja, abrir o editor ou só copiar e avisar após capturar, notificações.
+- **Geral**: iniciar com o sistema, iniciar na bandeja, abrir o editor ou só copiar e avisar após capturar, notificações.
 - **Captura**: tecla Print Screen, atraso padrão, incluir cursor, lupa, detecção inteligente.
 - **Atalhos**: região, janela ativa, tela inteira, repetir última região, captura com atraso — todos configuráveis.
 - **Saída**: pasta da biblioteca, padrão de nome ({data} {hora} {ano} {mes} {dia}), salvar imagem automaticamente, formato PNG/JPG/BMP, qualidade JPG.
@@ -76,14 +113,14 @@ dotnet publish src/ShotMark -c Release -r win-x64 --self-contained false -p:Publ
 - **Painel de Camadas** (à direita, como no Photoshop): cada anotação vira uma camada que pode ser mostrada/ocultada (olho), travada (cadeado), renomeada (F2 ou duplo clique), duplicada (Ctrl+D), reordenada (Ctrl+] / Ctrl+[) e excluída (Delete). Camadas ocultas não aparecem na exportação.
 - **Print Screen em qualquer programa**: o ShotMark assume a tecla mesmo que a Ferramenta de Captura do Windows ou outro app tenha registrado. Pode ser desligado no menu da bandeja ("Usar a tecla Print Screen").
   - Print Screen: região/elemento · Alt+Print Screen: janela ativa · Shift+Print Screen: tela inteira
-- **Captura inteligente**: ao passar o mouse, o ShotMark detecta botões, painéis, campos e listas (UI Automation). A **roda do mouse** (ou ↑/↓) alterna entre elemento menor → maior → janela → monitor.
+- **Captura inteligente**: ao passar o mouse, o ShotMark detecta botões, painéis, campos e listas (UI Automation no Windows, AT-SPI no Linux, Acessibilidade no macOS). A **roda do mouse** (ou ↑/↓) alterna entre elemento menor → maior → janela → monitor.
 - Interface redesenhada: ícones vetoriais, tema escuro consistente, barras de rolagem e controles próprios.
 
 ## Versão 2 — edição, captura e organização
 
 **Captura**
 - **Barra de ações** depois de selecionar: alças para ajustar a área e botões Editar · Copiar · Salvar · Fixar · Vídeo · GIF · Rolagem. Enter = editar, Ctrl+C = copiar, Ctrl+S = salvar, Esc = cancelar. Pode ser desligada em Configurações → Captura.
-- **Gravação de tela em MP4** (H.264 do próprio Windows) **ou GIF animado**: contagem de 3 s, moldura vermelha na área, barra com tempo, Pausar, Parar e Cancelar. A moldura e a barra não aparecem no vídeo. Print Screen durante a gravação também para. Arquivos em `Biblioteca\Gravações`.
+- **Gravação de tela em MP4** (H.264 do próprio Windows; `ffmpeg` no Linux e no macOS) **ou GIF animado**: contagem de 3 s, moldura vermelha na área, barra com tempo, Pausar, Parar e Cancelar. A moldura e a barra não aparecem no vídeo. Print Screen durante a gravação também para. Arquivos em `Biblioteca\Gravações`.
 - **Captura com rolagem**: selecione a área que rola; o ShotMark rola com a roda do mouse e junta tudo numa imagem longa.
 
 **Edição**
@@ -98,7 +135,7 @@ dotnet publish src/ShotMark -c Release -r win-x64 --self-contained false -p:Publ
 - Exportar **PDF**, **copiar como arquivo** e **arrastar a imagem** (botão de alça) para outros apps.
 
 **Confiabilidade**
-- Log de erros em `%LocalAppData%\ShotMark\logs\shotmark.log`.
+- Log de erros em `%LocalAppData%\ShotMark\logs\shotmark.log` (Windows), `~/.local/share/ShotMark/logs/shotmark.log` (Linux) ou `~/Library/Application Support/ShotMark/logs/shotmark.log` (macOS).
 - Correção da seleção em monitores com escalas diferentes.
 
 ## Como usar
@@ -149,11 +186,11 @@ Outros atalhos:
 - Duplo clique em um texto (com a ferramenta Selecionar) para editá-lo
 - Arraste imagens ou arquivos `.smk` para a janela para abri-los
 
-O botão **Extrair texto (OCR)** usa o OCR que já vem no Windows (`Windows.Media.Ocr`). O texto reconhecido é copiado para a área de transferência.
+O botão **Extrair texto (OCR)** usa o OCR do sistema: `Windows.Media.Ocr` no Windows, Vision no macOS e o `tesseract` no Linux. O texto reconhecido é copiado para a área de transferência.
 
 ## Onde ficam as capturas
 
-Toda captura é salva automaticamente em `Imagens\ShotMark` como projeto `.smk`, e as anotações continuam editáveis. O `.smk` é um ZIP com:
+Toda captura é salva automaticamente em `Imagens\ShotMark` (`~/Pictures/ShotMark` no Linux e no macOS) como projeto `.smk`, e as anotações continuam editáveis. O `.smk` é um ZIP com:
 
 - `image.png`: a imagem original
 - `document.json`: as anotações (formato JSON versionado)
@@ -165,17 +202,18 @@ Para gerar um PNG/JPG final, use **Exportar** ou **Copiar**.
 
 ## Gerar o instalador
 
-- **Local:** `build-installer.cmd 1.1.0` gera em `dist\` o ZIP portátil, o `SHA256SUMS.txt` e, se o [Inno Setup 6](https://jrsoftware.org/isinfo.php) estiver instalado (`winget install JRSoftware.InnoSetup`), o `ShotMark-Setup-1.1.0.exe`.
-- **GitHub (automático):** ao enviar uma tag de versão, o GitHub Actions compila, gera o instalador, o ZIP e os checksums, e publica a release:
+- **Windows (local):** `build-installer.cmd 1.2.0` gera em `dist\` o ZIP portátil, o `SHA256SUMS.txt` e, se o [Inno Setup 6](https://jrsoftware.org/isinfo.php) estiver instalado (`winget install JRSoftware.InnoSetup`), o `ShotMark-Setup-1.2.0.exe`.
+- **Linux / macOS (local):** `./build-unix.sh 1.2.0 linux-x64` gera `dist/ShotMark-1.2.0-linux-x64.tar.gz`; `./build-unix.sh 1.2.0 osx-arm64` (rodando num Mac) gera `dist/ShotMark-1.2.0-macos-arm64.zip` com o `ShotMark.app`.
+- **GitHub (automático):** ao enviar uma tag de versão, o GitHub Actions compila nos três sistemas, gera o instalador do Windows, os pacotes de Linux (x64 e arm64) e macOS (Apple Silicon e Intel) e os checksums, e publica a release:
 
 ```
-git tag v1.1.0
-git push origin v1.1.0
+git tag v1.2.0
+git push origin v1.2.0
 ```
 
 Antes de criar a tag, escreva a seção da versão no [`CHANGELOG.md`](CHANGELOG.md): ela vira o texto da release no GitHub, aparece na janela de atualização e no botão **Novidades** do app.
 
-O script do instalador fica em `installer/ShotMark.iss` e os workflows em `.github/workflows/`. A atualização automática depende dos nomes desses três arquivos na release (`ShotMark-Setup-x.y.z.exe`, `ShotMark-x.y.z-win-x64-portable.zip`, `SHA256SUMS.txt`).
+O script do instalador fica em `installer/ShotMark.iss` e os workflows em `.github/workflows/`. O empacotamento de Linux/macOS fica em `build-unix.sh`, `installer/linux` e `installer/macos`. A atualização automática depende dos nomes dos arquivos na release (`ShotMark-Setup-x.y.z.exe`, `ShotMark-x.y.z-win-x64-portable.zip`, `ShotMark-x.y.z-linux-<arq>.tar.gz`, `ShotMark-x.y.z-macos-<arq>.zip`, `SHA256SUMS.txt`).
 
 ## Atualizações automáticas
 
@@ -183,41 +221,46 @@ Uma vez por dia (e em **Configurações › Sobre › Verificar agora** ou no me
 
 - **Instalado pelo Setup:** baixa o `ShotMark-Setup-x.y.z.exe`, roda em modo silencioso (mesma pasta e mesmo modo de instalação) e o instalador reabre o ShotMark.
 - **Versão portátil (ZIP):** baixa o ZIP e troca os arquivos depois que o ShotMark fecha, reabrindo em seguida.
+- **Linux e macOS:** baixa o pacote da sua arquitetura e troca o executável (ou o `ShotMark.app`) depois que o ShotMark fecha, reabrindo em seguida.
 - O download é conferido com o `SHA256SUMS.txt` da release. Rascunhos e pré-releases são ignorados.
 - Nada é instalado sem confirmação. "Pular esta versão" deixa de avisar sobre ela, e a verificação automática pode ser desligada em Configurações › Sobre.
 
 ## Compilar com um clique
 
-`build.cmd` fecha o ShotMark que estiver aberto, compila em Release, grava a saída em `build.log` e abre o app se a compilação passar.
+No Windows, `build.cmd` fecha o ShotMark que estiver aberto, compila em Release, grava a saída em `build.log` e abre o app se a compilação passar.
 
 ## Diagnóstico
 
-Para registrar quais janelas a captura detecta, crie um arquivo vazio `debug.flag` ao lado do `ShotMark.exe`. A cada captura ele grava `regions-debug.txt` na mesma pasta. Apague o `debug.flag` para desligar.
+Em qualquer sistema, `ShotMark --platform-test` mostra um relatório do que o backend detectou. No Windows, para registrar quais janelas a captura detecta, crie um arquivo vazio `debug.flag` ao lado do `ShotMark.exe`. A cada captura ele grava `regions-debug.txt` na mesma pasta. Apague o `debug.flag` para desligar.
 
 ## Estrutura do código
 
 ```
 src/ShotMark/
-  App.xaml(.cs)            Bandeja, atalhos globais, fluxo de captura
-  Native/NativeMethods.cs  Interop Win32 (RegisterHotKey, EnumWindows, DWM…)
+  Program.cs, App.axaml(.cs)  Inicialização, bandeja, atalhos globais, fluxo de captura, instância única
+  Platform/
+    IPlatform.cs            Contrato com o sistema (captura, janelas, elementos, atalhos, OCR, vídeo, área de transferência)
+    PlatformFactory.cs      Escolhe o backend do sistema atual
+    Windows/                Win32/GDI, UI Automation, Windows.Media.Ocr, Media Foundation
+    Linux/                  X11 (XShm, EWMH, XGrabKey), Wayland (portal/grim), AT-SPI, tesseract, ffmpeg
+    Mac/                    CoreGraphics, Acessibilidade (AX), Carbon, Vision, ffmpeg
   Capture/
-    ScreenCapturer.cs      Captura da tela virtual + regiões de janelas/monitores
-    CaptureOverlay.cs      Sobreposição de seleção com lupa
-    HotkeyManager.cs       Atalhos globais (janela message-only)
+    ScreenCapturer.cs       Captura + regiões de janelas/monitores (sobre o IPlatform)
+    CaptureOverlay.cs       Sobreposição de seleção com lupa e barra de ações
+    ScreenRecorder.cs       Gravação MP4/GIF
+    ScrollCapture.cs        Captura com rolagem
   Core/
-    Annotations.cs         Modelos de anotação (render + hit-test + JSON polimórfico)
-    CaptureDocument.cs     Documento e formato .smk
-    ImageUtil.cs           Normalização, recorte, achatamento, exportação
-    EditHistory.cs         Desfazer/refazer por snapshots
-    Library.cs             Biblioteca em Imagens\ShotMark
+    Annotations.cs          Modelos de anotação (render + hit-test + JSON polimórfico)
+    CaptureDocument.cs      Documento e formato .smk
+    ImageUtil.cs            Normalização, recorte, achatamento, exportação
+    EditHistory.cs          Desfazer/refazer por snapshots
+    Library.cs              Biblioteca em Imagens/ShotMark
   Editor/
-    EditorWindow.xaml(.cs) Janela do editor
-    EditorCanvas.cs        Superfície de desenho e gestos do mouse
-    TextInputDialog.cs     Diálogo de texto
-  Services/OcrService.cs   OCR nativo do Windows
-  Services/UpdateService.cs Atualização automática pelas releases do GitHub
-  UI/UpdateWindow.cs       Janela "nova versão disponível"
-  UI/WindowFit.cs          Tamanho das janelas conforme o monitor
+    EditorWindow.axaml(.cs) Janela do editor
+    EditorCanvas.cs         Superfície de desenho e gestos do mouse
+    SettingsWindow.axaml    Configurações
+  Services/                 Log, atualização automática, impressão, área de transferência de texto
+  UI/                       Ícones, avisos, janela fixada, moldura de gravação, diálogos
 ```
 
 ## Próximos passos sugeridos
@@ -225,7 +268,8 @@ src/ShotMark/
 - Áudio (microfone/sistema) nas gravações
 - Editor de vídeo (cortar início/fim)
 - Compartilhamento (e-mail, nuvem, link)
-- Versões para Linux e macOS (migração da interface para Avalonia)
+- Assinatura de código (Windows e Apple) e notarização no macOS
+- Atalhos globais no Wayland pelo portal `GlobalShortcuts`
 
 ## Autor
 
