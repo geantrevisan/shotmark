@@ -256,6 +256,9 @@ namespace ShotMark.Platform.Linux
 
         public bool SetClipboardFiles(IReadOnlyList<string> paths) => _clipboard.SetFiles(paths);
 
+        /// <summary>Text through the native selection: Avalonia's X11 clipboard does not serve other apps reliably.</summary>
+        public bool SetClipboardText(string text) => _clipboard.SetText(text);
+
         // ---- native window tweaks ----
 
         private static nint Handle(Window window)

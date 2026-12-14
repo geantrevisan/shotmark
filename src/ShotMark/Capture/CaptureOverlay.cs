@@ -593,8 +593,7 @@ namespace ShotMark.Capture
         {
             try
             {
-                var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
-                if (clipboard != null) await clipboard.SetTextAsync(text);
+                await ShotMark.Services.TextClipboard.SetAsync(TopLevel.GetTopLevel(this), text);
             }
             catch (Exception)
             {

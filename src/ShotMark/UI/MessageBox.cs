@@ -160,7 +160,7 @@ namespace ShotMark.UI
                 {
                     // Like the system message box: Ctrl+C copies the whole message.
                     e.Handled = true;
-                    _ = window.Clipboard?.SetTextAsync(text ?? "");
+                    _ = ShotMark.Services.TextClipboard.SetAsync(window, text ?? "");
                 }
             };
             window.Opened += (_, _) =>

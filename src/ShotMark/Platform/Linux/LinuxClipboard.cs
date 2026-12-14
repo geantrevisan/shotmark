@@ -63,6 +63,28 @@ namespace ShotMark.Platform.Linux
             }
         }
 
+        public bool SetText(string text)
+        {
+            try
+            {
+                byte[] utf8 = Encoding.UTF8.GetBytes(text ?? "");
+                var formats = new Dictionary<string, byte[]>
+                {
+                    ["UTF8_STRING"] = utf8,
+                    ["text/plain;charset=utf-8"] = utf8,
+                    ["text/plain"] = utf8,
+                    ["STRING"] = Encoding.Latin1.GetBytes(text ?? ""),
+                    ["TEXT"] = utf8,
+                };
+                return Set(formats, "UTF8_STRING");
+            }
+            catch (Exception ex)
+            {
+                Log.Error("Copiar texto para a área de transferência", ex);
+                return false;
+            }
+        }
+
         public bool SetFiles(IReadOnlyList<string> paths)
         {
             try
@@ -87,7 +109,7 @@ namespace ShotMark.Platform.Linux
         private bool Set(Dictionary<string, byte[]> formats, string mainFormat)
         {
             if (_wayland && LinuxTools.Which("wl-copy") is string wlCopy
-                         && Feed(wlCopy, new[] { "--type", mainFormat }, formats[mainFormat]))
+                         && Feed(wlCopy, new[] { "--type", ToolFormat(mainFormat) }, formats[mainFormat]))
                 return true;
 
             if (Selection?.Offer(formats) == true) return true;
@@ -100,6 +122,8 @@ namespace ShotMark.Platform.Linux
             Log.Info("Não foi possível usar a área de transferência (sem servidor X; no Wayland instale o wl-clipboard).");
             return false;
         }
+
+        private static string ToolFormat(string format) => format == "UTF8_STRING" ? "text/plain;charset=utf-8" : format;
 
         /// <summary>Pipes the data into a copy tool. These tools fork and keep serving the clipboard after we return.</summary>
         private static bool Feed(string tool, string[] args, byte[] data)

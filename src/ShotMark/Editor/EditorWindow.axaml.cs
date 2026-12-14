@@ -1461,7 +1461,7 @@ namespace ShotMark.Editor
                     SetStatus("Nenhum texto encontrado.");
                     return;
                 }
-                if (Clipboard is { } clipboard) await clipboard.SetTextAsync(text);
+                await TextClipboard.SetAsync(this, text);
                 if (doc.FilePath != null) LibraryIndex.Set(doc.FilePath, text);
                 SetStatus("Texto reconhecido copiado para a área de transferência.");
                 await TextInputDialog.ShowAsync(this, "Texto reconhecido", text, readOnly: true);
