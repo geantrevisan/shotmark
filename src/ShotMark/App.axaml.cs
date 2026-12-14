@@ -25,7 +25,6 @@ namespace ShotMark
         private const uint VkSnapshot = 0x2C;
 
         private IClassicDesktopStyleApplicationLifetime? _desktop;
-        private Mutex? _singleInstance;
         private TrayIcon? _tray;
         private IHotkeyBackend? _hotkeys;
         private EditorWindow? _editor;
@@ -86,19 +85,10 @@ namespace ShotMark
 
         private void Start(string[] args)
         {
-            _singleInstance = new Mutex(true, "ShotMark.SingleInstance", out bool isFirst);
-            if (!isFirst)
+            // Single instance: the running copy listens on a per-user pipe. If it answers, hand it the
+            // command and quit quietly (a named mutex is not reliable across login sessions on Linux/macOS).
+            if (SendToRunningInstance(args))
             {
-                // Already running: hand the command to the first instance and quit quietly.
-                if (!SendToRunningInstance(args))
-                {
-                    Dispatcher.UIThread.Post(async () =>
-                    {
-                        await MessageBox.ShowAsync(null, "O ShotMark já está em execução (veja o ícone na bandeja do sistema).", "ShotMark");
-                        _desktop?.Shutdown();
-                    });
-                    return;
-                }
                 Dispatcher.UIThread.Post(() => _desktop?.Shutdown());
                 return;
             }
@@ -206,7 +196,6 @@ namespace ShotMark
                 _tray.Dispose();
                 _tray = null;
             }
-            _singleInstance?.Dispose();
         }
 
         // ---- single instance --------------------------------------------------------
@@ -218,7 +207,7 @@ namespace ShotMark
             try
             {
                 using var pipe = new NamedPipeClientStream(".", PipeName, PipeDirection.Out);
-                pipe.Connect(2000);
+                pipe.Connect(400);
                 using var writer = new StreamWriter(pipe);
                 writer.WriteLine(string.Join("\t", args));
                 writer.Flush();
