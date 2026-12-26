@@ -28,7 +28,7 @@ namespace ShotMark
         private TrayIcon? _tray;
         private IHotkeyBackend? _hotkeys;
         private EditorWindow? _editor;
-        private bool _capturing;
+        private CaptureSession? _capture;
         private IDisposable? _printHook;
         private NativeMenuItem? _printMenuItem;
         private NativeMenuItem? _actionBarItem;
@@ -188,6 +188,8 @@ namespace ShotMark
             if (_exitDone) return;
             _exitDone = true;
             FinishRecordingBeforeExit(); // also covers the system shutting down / signing out
+            DocumentStore.FlushPending();
+            LibraryIndex.Flush();
             _printHook?.Dispose();
             _hotkeys?.Dispose();
             if (_tray != null)
@@ -318,7 +320,7 @@ namespace ShotMark
             menu.Add(Item("Capturar região / elemento", () => StartRegionCapture()));
             menu.Add(Item("Capturar janela ativa", () => CaptureActiveWindow()));
             menu.Add(Item("Capturar tela inteira", StartFullScreenCapture));
-            menu.Add(Item("Repetir última região", RepeatLastRegion));
+            menu.Add(Item("Repetir última região", () => RepeatLastRegion()));
 
             var delayedMenu = new NativeMenu();
             delayedMenu.Add(Item("3 segundos", () => StartRegionCapture(3)));
@@ -395,30 +397,70 @@ namespace ShotMark
             }
         }
 
+        /// <summary>Hotkeys another program holds for now; they are tried again until it lets go.</summary>
+        private readonly List<(HotkeySetting Hotkey, Action Action)> _takenHotkeys = new List<(HotkeySetting, Action)>();
+        private DispatcherTimer? _hotkeyRetry;
+
+        /// <summary>
+        /// Another capture tool that starts with the system may own a hotkey when ShotMark starts, and close
+        /// later. Without this, the hotkey stayed dead until ShotMark was opened again.
+        /// </summary>
+        private void RetryTakenHotkeys()
+        {
+            if (_hotkeys == null) return;
+            _takenHotkeys.RemoveAll(t =>
+            {
+                if (!_hotkeys.Register(t.Hotkey.Modifiers, t.Hotkey.Key, t.Action)) return false;
+                Log.Info($"Atalho {t.Hotkey} liberado por outro programa: agora é do ShotMark.");
+                if (t.Hotkey.Key == VkSnapshot && t.Hotkey.Modifiers == 0) _printHookActive = true;
+                return true;
+            });
+            if (_takenHotkeys.Count == 0) _hotkeyRetry?.Stop();
+        }
+
         private List<string> RegisterHotkeys()
         {
             var failed = new List<string>();
+            _takenHotkeys.Clear();
+            _hotkeyRetry?.Stop();
             if (_hotkeys == null) return failed;
+
+            bool TryRegister(HotkeySetting h, Action action)
+            {
+                if (_hotkeys.Register(h.Modifiers, h.Key, action)) return true;
+                _takenHotkeys.Add((h.Clone(), action));
+                return false;
+            }
 
             void Add(HotkeySetting h, Action action)
             {
                 if (h == null || h.IsEmpty) return;
-                if (!_hotkeys.Register(h.Modifiers, h.Key, action)) failed.Add(h.ToString());
+                if (!TryRegister(h, action)) failed.Add(h.ToString());
             }
 
-            Add(Settings.RegionHotkey, () => StartRegionCapture());
-            Add(Settings.WindowHotkey, () => CaptureActiveWindow());
+            // A hotkey leaves nothing on screen that would have to disappear first: capture at once.
+            Add(Settings.RegionHotkey, () => StartRegionCapture(settle: false));
+            Add(Settings.WindowHotkey, () => CaptureActiveWindow(settle: false));
             Add(Settings.FullScreenHotkey, StartFullScreenCapture);
-            Add(Settings.RepeatHotkey, RepeatLastRegion);
+            Add(Settings.RepeatHotkey, () => RepeatLastRegion(settle: false));
             Add(Settings.DelayedHotkey, () => StartRegionCapture(Settings.DefaultDelaySeconds > 0 ? Settings.DefaultDelaySeconds : 3));
 
             // Where the system cannot hand over Print Screen exclusively, it is an ordinary hotkey.
             if (Settings.UsePrintScreenKey && _printHook == null)
             {
-                bool plain = _hotkeys.Register(0, VkSnapshot, () => OnPrintScreen(PrintScreenAction.Region));
-                _hotkeys.Register(HotkeySetting.ModAlt, VkSnapshot, () => OnPrintScreen(PrintScreenAction.ActiveWindow));
-                _hotkeys.Register(HotkeySetting.ModShift, VkSnapshot, () => OnPrintScreen(PrintScreenAction.FullScreen));
-                _printHookActive = plain;
+                _printHookActive = TryRegister(new HotkeySetting(0, VkSnapshot), () => OnPrintScreen(PrintScreenAction.Region));
+                TryRegister(new HotkeySetting(HotkeySetting.ModAlt, VkSnapshot), () => OnPrintScreen(PrintScreenAction.ActiveWindow));
+                TryRegister(new HotkeySetting(HotkeySetting.ModShift, VkSnapshot), () => OnPrintScreen(PrintScreenAction.FullScreen));
+            }
+
+            if (_takenHotkeys.Count > 0)
+            {
+                if (_hotkeyRetry == null)
+                {
+                    _hotkeyRetry = new DispatcherTimer { Interval = TimeSpan.FromSeconds(20) };
+                    _hotkeyRetry.Tick += (_, _) => RetryTakenHotkeys();
+                }
+                _hotkeyRetry.Start();
             }
             return failed;
         }
@@ -434,9 +476,9 @@ namespace ShotMark
             }
             switch (action)
             {
-                case PrintScreenAction.ActiveWindow: CaptureActiveWindow(); break;
+                case PrintScreenAction.ActiveWindow: CaptureActiveWindow(settle: false); break;
                 case PrintScreenAction.FullScreen: StartFullScreenCapture(); break;
-                default: StartRegionCapture(); break;
+                default: StartRegionCapture(settle: false); break;
             }
         }
 
@@ -495,38 +537,97 @@ namespace ShotMark
 
         // ---- capture flow ----------------------------------------------------------
 
-        private async Task<bool> BeginCapture(int delaySeconds)
+        /// <summary>The capture in progress: only one at a time.</summary>
+        private sealed class CaptureSession
         {
-            if (_capturing) return false;
+            /// <summary>The selection screen, while it is open.</summary>
+            public CaptureOverlay? Overlay;
+        }
+
+        /// <summary>
+        /// Reserves the screen for one capture; null when another one is really under way. A selection screen
+        /// left open is no reason to refuse: it may be out of sight (another virtual desktop, a monitor that was
+        /// turned off, the session locked meanwhile), and then the hotkeys would look dead. It is replaced.
+        /// </summary>
+        private async Task<CaptureSession?> BeginCapture(int delaySeconds)
+        {
+            bool replaced = false;
+            if (_capture is CaptureSession running)
+            {
+                // Not for a double press of the key, though.
+                if (running.Overlay == null || running.Overlay.Age < TimeSpan.FromMilliseconds(600)) return null;
+                EndCapture(running);
+                try { running.Overlay.Dismiss(); }
+                catch (Exception ex) { Log.Error("Fechar a seleção anterior", ex); }
+                replaced = true;
+            }
+
             string? problem = Platform.CaptureProblem;
             if (problem != null)
             {
                 await MessageBox.ShowAsync(null, problem, "ShotMark", MessageBoxButtons.Ok, MessageBoxIcon.Warning);
-                return false;
+                return null;
             }
-            _capturing = true;
+            var session = _capture = new CaptureSession();
             try
             {
+                if (Toast.Hide()) replaced = true;
                 if (delaySeconds > 0) await Countdown.RunAsync(delaySeconds);
+                else if (replaced) await Task.Delay(120); // until the closed window is off the screen
             }
             catch (Exception)
             {
-                _capturing = false;
+                EndCapture(session);
                 throw;
             }
-            return true;
+            return session;
+        }
+
+        /// <summary>Lets the next capture start (harmless when this one was already replaced).</summary>
+        private void EndCapture(CaptureSession session)
+        {
+            if (ReferenceEquals(_capture, session)) _capture = null;
+            TrimMemorySoon();
+        }
+
+        private DispatcherTimer? _trimTimer;
+
+        /// <summary>
+        /// A capture of a big desktop leaves hundreds of MB behind, which .NET is in no hurry to give back while
+        /// the app sits in the tray. Some time after the last capture, return them to the system.
+        /// </summary>
+        private void TrimMemorySoon()
+        {
+            if (_trimTimer == null)
+            {
+                _trimTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(15) };
+                _trimTimer.Tick += (_, _) =>
+                {
+                    if (_capture != null || _recorder != null) return; // busy: next round
+                    _trimTimer.Stop();
+                    Task.Run(() =>
+                    {
+                        GC.Collect(); // finds the images nobody uses any more…
+                        GC.WaitForPendingFinalizers(); // …frees their pixels…
+                        GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+                    });
+                };
+            }
+            _trimTimer.Stop();
+            _trimTimer.Start();
         }
 
         /// <summary>Captures the foreground window right away (Alt+Print Screen).</summary>
-        private async void CaptureActiveWindow(int delaySeconds = 0)
+        private async void CaptureActiveWindow(int delaySeconds = 0, bool settle = true)
         {
-            if (!await BeginCapture(delaySeconds)) return;
+            var session = await BeginCapture(delaySeconds);
+            if (session == null) return;
             try
             {
                 // From the tray icon/menu the foreground window is the taskbar: use the app window behind it.
                 IntPtr window = Platform.ResolveTargetWindow(Platform.GetForegroundWindow());
-                await Task.Delay(120);
-                var shot = ScreenCapturer.CaptureVirtualScreen(out var bounds, Settings.IncludeCursor);
+                if (settle) await Task.Delay(120);
+                using var shot = ScreenCapturer.CaptureVirtualScreen(out var bounds, Settings.IncludeCursor);
                 var win = window == IntPtr.Zero ? default : Platform.GetWindowBounds(window).Intersect(bounds);
                 if (window == IntPtr.Zero || win.Width < 2 || win.Height < 2)
                 {
@@ -542,22 +643,25 @@ namespace ShotMark
             }
             finally
             {
-                _capturing = false;
+                EndCapture(session);
             }
         }
 
-        private async void StartRegionCapture(int delaySeconds = 0)
+        /// <param name="settle">Started from a menu or button: give it a moment to disappear before grabbing the screen.</param>
+        private async void StartRegionCapture(int delaySeconds = 0, bool settle = true)
         {
-            if (!await BeginCapture(delaySeconds)) return;
+            var session = await BeginCapture(delaySeconds);
+            if (session == null) return;
             try
             {
-                // Give menus/tooltips a moment to disappear before grabbing the screen.
-                if (delaySeconds == 0) await Task.Delay(180);
-                var shot = ScreenCapturer.CaptureVirtualScreen(out var bounds, Settings.IncludeCursor);
+                if (settle && delaySeconds == 0) await Task.Delay(180);
+                using var shot = ScreenCapturer.CaptureVirtualScreen(out var bounds, Settings.IncludeCursor);
                 var regions = ScreenCapturer.GetSnapRegions(bounds);
 
                 var overlay = new CaptureOverlay(shot, bounds, regions, actionBar: Settings.ShowActionBar);
+                session.Overlay = overlay;
                 await overlay.ShowAsync();
+                session.Overlay = null;
 
                 if (overlay.Result is PixelRect r && r.Width > 1 && r.Height > 1)
                 {
@@ -571,7 +675,9 @@ namespace ShotMark
                             OnCaptured(ImageUtil.Crop(shot, r), openEditor: false, forceCopy: true);
                             break;
                         case CaptureAction.Save:
-                            await SaveCaptureAs(ImageUtil.Crop(shot, r));
+                            // The dialog can stay open for as long as the user likes: the capture itself is
+                            // over, and the hotkeys must keep working meanwhile.
+                            SaveCaptureAs(ImageUtil.Crop(shot, r));
                             break;
                         case CaptureAction.Pin:
                         {
@@ -601,11 +707,11 @@ namespace ShotMark
             }
             finally
             {
-                _capturing = false;
+                EndCapture(session);
             }
         }
 
-        private async void RepeatLastRegion()
+        private async void RepeatLastRegion(bool settle = true)
         {
             var last = Settings.LastRegion;
             if (last == null || last.Length != 4)
@@ -614,11 +720,12 @@ namespace ShotMark
                 StartRegionCapture();
                 return;
             }
-            if (!await BeginCapture(0)) return;
+            var session = await BeginCapture(0);
+            if (session == null) return;
             try
             {
-                await Task.Delay(150);
-                var shot = ScreenCapturer.CaptureVirtualScreen(out var bounds, Settings.IncludeCursor);
+                if (settle) await Task.Delay(150);
+                using var shot = ScreenCapturer.CaptureVirtualScreen(out var bounds, Settings.IncludeCursor);
                 var r = ImageUtil.Clamp(new PixelRect(last[0] - bounds.X, last[1] - bounds.Y, last[2], last[3]), shot);
                 OnCaptured(ImageUtil.Crop(shot, r));
             }
@@ -628,20 +735,21 @@ namespace ShotMark
             }
             finally
             {
-                _capturing = false;
+                EndCapture(session);
             }
         }
 
         private async void StartFullScreenCapture()
         {
-            if (!await BeginCapture(0)) return;
+            var session = await BeginCapture(0);
+            if (session == null) return;
             bool editorWasVisible = _editor?.IsVisible == true && _editor.WindowState != WindowState.Minimized;
             try
             {
                 if (editorWasVisible) _editor!.Hide();
                 await Task.Delay(250);
                 var shot = ScreenCapturer.CaptureVirtualScreen(out _, Settings.IncludeCursor);
-                OnCaptured(ImageUtil.Normalize(shot));
+                OnCaptured(shot);
             }
             catch (Exception ex)
             {
@@ -649,51 +757,75 @@ namespace ShotMark
             }
             finally
             {
-                _capturing = false;
+                EndCapture(session);
                 // OnCaptured only reopens the editor when the settings say so; never leave it hidden.
                 if (editorWasVisible && _editor != null && !_editor.IsVisible) _editor.Show();
             }
         }
 
-        private void OnCaptured(Bitmap image, bool? openEditor = null, bool forceCopy = false)
+        /// <summary>
+        /// Copies, saves and shows a new capture. Compressing the image and writing files happens in the
+        /// background, so the editor opens right away whatever the size of the screen.
+        /// </summary>
+        private async void OnCaptured(Bitmap image, bool? openEditor = null, bool forceCopy = false)
         {
-            var doc = new CaptureDocument(image);
-
-            if (Settings.CopyAfterCapture || forceCopy)
+            try
             {
-                bool copied = false;
-                try { copied = Platform.SetClipboardImage(image); }
-                catch (Exception ex) { Log.Error("Copiar captura", ex); }
-                if (!copied)
-                    Notify("Não foi possível copiar para a área de transferência (outro programa está usando).", warning: true);
-            }
+                var doc = new CaptureDocument(image);
+                bool copy = Settings.CopyAfterCapture || forceCopy;
+                bool edit = openEditor ?? Settings.OpenEditorAfterCapture;
 
-            // Always keep an editable copy in the library.
-            try { DocumentStore.Save(doc, Library.NewPath()); }
-            catch (Exception ex) { Log.Error("Salvar na biblioteca", ex); Notify("Não foi possível salvar na biblioteca: " + ex.Message, warning: true); }
-            IndexTextInBackground(doc);
+                // The order matters: the clipboard first, that is what the user pastes next.
+                var copying = copy ? ImageClipboard.SetAsync(image) : Task.FromResult(true);
+                var saving = SaveToLibrary(doc); // always keep an editable copy in the library
+                var exporting = Settings.AutoExport ? Task.Run(() => AutoExport(image)) : Task.FromResult<string?>(null);
+                if (edit) ShowEditor().OpenDocument(doc);
 
-            string? exported = null;
-            if (Settings.AutoExport)
-            {
-                try { exported = AutoExport(image); }
-                catch (Exception ex) { Notify("Não foi possível salvar a imagem: " + ex.Message, warning: true); }
-            }
+                string? problem = null;
+                if (!await copying)
+                    problem = "Não foi possível copiar para a área de transferência (outro programa está usando).";
 
-            if (openEditor ?? Settings.OpenEditorAfterCapture)
-            {
-                ShowEditor().OpenDocument(doc);
-            }
-            else
-            {
-                _lastQuietCapture = doc;
-                _lastRecording = null;
+                try { await saving; }
+                catch (Exception ex)
+                {
+                    Log.Error("Salvar na biblioteca", ex);
+                    if (doc.FilePath != null && !File.Exists(doc.FilePath)) doc.FilePath = null; // an edit saves it anew
+                    problem = "Não foi possível salvar na biblioteca: " + ex.Message;
+                }
+
+                string? exported = null;
+                try { exported = await exporting; }
+                catch (Exception ex)
+                {
+                    Log.Error("Salvar a imagem automaticamente", ex);
+                    problem = "Não foi possível salvar a imagem: " + ex.Message;
+                }
+
                 _editor?.RefreshLibraryPublic();
-                string what = Settings.CopyAfterCapture || forceCopy ? "Captura copiada" : "Captura salva";
-                Notify($"{what} ({image.PixelSize.Width} × {image.PixelSize.Height}). Clique aqui para editar." +
-                       (exported != null ? $"\nArquivo: {Path.GetFileName(exported)}" : ""));
+                if (!edit)
+                {
+                    _lastQuietCapture = doc;
+                    _lastRecording = null;
+                }
+                if (problem != null)
+                {
+                    Notify(problem, warning: true);
+                }
+                else if (!edit)
+                {
+                    Notify($"{(copy ? "Captura copiada" : "Captura salva")} ({image.PixelSize.Width} × {image.PixelSize.Height}). Clique aqui para editar." +
+                           (exported != null ? $"\nArquivo: {Path.GetFileName(exported)}" : ""));
+                }
+                IndexTextInBackground(doc);
+            }
+            catch (Exception ex)
+            {
+                ShowError("Falha na captura", ex);
             }
         }
+
+        /// <summary>Queues the capture for writing; an error in any step ends up in the task.</summary>
+        private static async Task SaveToLibrary(CaptureDocument doc) => await DocumentStore.SaveAsync(doc, Library.NewPath());
 
         /// <summary>A window that can own a file dialog when the editor is not open.</summary>
         private async Task<T> WithDialogHost<T>(Func<Window, Task<T>> action)
@@ -711,13 +843,16 @@ namespace ShotMark
                 WindowStartupLocation = WindowStartupLocation.CenterScreen,
                 Title = "ShotMark",
                 Icon = AppIcon.Window,
+                Topmost = true, // or the dialog could open unnoticed behind the program being captured
             };
             host.Show();
+            try { Platform.ForceForeground(host); }
+            catch (Exception ex) { Log.Error("Trazer a janela de salvar para a frente", ex); }
             try { return await action(host); }
             finally { host.Close(); }
         }
 
-        private async Task SaveCaptureAs(Bitmap img)
+        private async void SaveCaptureAs(Bitmap img)
         {
             try
             {
@@ -745,10 +880,13 @@ namespace ShotMark
                 if (string.IsNullOrEmpty(path)) return;
                 if (string.IsNullOrEmpty(Path.GetExtension(path))) path += ".png";
 
-                if (string.Equals(Path.GetExtension(path), ".pdf", StringComparison.OrdinalIgnoreCase))
-                    PdfWriter.WriteImage(img, path);
-                else
-                    ImageUtil.SaveImage(img, path);
+                await Task.Run(() =>
+                {
+                    if (string.Equals(Path.GetExtension(path), ".pdf", StringComparison.OrdinalIgnoreCase))
+                        PdfWriter.WriteImage(img, path);
+                    else
+                        ImageUtil.SaveImage(img, path);
+                });
                 Notify("Imagem salva em " + path);
             }
             catch (Exception ex)
@@ -761,15 +899,18 @@ namespace ShotMark
 
         private async void PickAreaThen(string prompt, Action<PixelRect> then)
         {
-            if (!await BeginCapture(0)) return;
+            var session = await BeginCapture(0);
+            if (session == null) return;
             PixelRect? picked = null;
             try
             {
                 await Task.Delay(180);
-                var shot = ScreenCapturer.CaptureVirtualScreen(out var bounds);
+                using var shot = ScreenCapturer.CaptureVirtualScreen(out var bounds);
                 var regions = ScreenCapturer.GetSnapRegions(bounds);
                 var overlay = new CaptureOverlay(shot, bounds, regions, actionBar: false, prompt: prompt);
+                session.Overlay = overlay;
                 await overlay.ShowAsync();
+                session.Overlay = null;
                 if (overlay.Result is PixelRect r && r.Width > 16 && r.Height > 16)
                 {
                     r = ImageUtil.Clamp(r, shot);
@@ -782,7 +923,7 @@ namespace ShotMark
             }
             finally
             {
-                _capturing = false;
+                EndCapture(session);
             }
             if (picked is PixelRect area) then(area);
         }
@@ -794,7 +935,8 @@ namespace ShotMark
 
         private async void RunScrollCapture(PixelRect area)
         {
-            if (!await BeginCapture(0)) return;
+            var session = await BeginCapture(0);
+            if (session == null) return;
             using var cts = new CancellationTokenSource();
             FloatingBar? bar = null;
             try
@@ -817,7 +959,7 @@ namespace ShotMark
             finally
             {
                 bar?.Close();
-                _capturing = false;
+                EndCapture(session);
             }
         }
 
@@ -964,8 +1106,11 @@ namespace ShotMark
                     if (!Settings.IndexText) return;
                     try
                     {
-                        var image = await Task.Run(() => DocumentStore.Load(path).Image);
-                        string text = await Platform.RecognizeTextAsync(image);
+                        string text = await Task.Run(async () =>
+                        {
+                            using var image = DocumentStore.Load(path).Image;
+                            return await Platform.RecognizeTextAsync(image);
+                        });
                         LibraryIndex.Set(path, text);
                     }
                     catch (Exception ex)
@@ -989,7 +1134,8 @@ namespace ShotMark
             try
             {
                 await Task.Delay(400); // let the editor open first
-                string text = await Platform.RecognizeTextAsync(doc.Image);
+                var image = doc.Image;
+                string text = await Task.Run(() => Platform.RecognizeTextAsync(image));
                 LibraryIndex.Set(doc.FilePath, text);
             }
             catch (Exception ex)
@@ -998,7 +1144,14 @@ namespace ShotMark
             }
         }
 
-        private static string AutoExport(Bitmap image)
+        private static readonly object ExportGate = new object();
+
+        private static string? AutoExport(Bitmap image)
+        {
+            lock (ExportGate) return ExportImage(image); // two captures in the same second must not pick the same name
+        }
+
+        private static string ExportImage(Bitmap image)
         {
             string folder = string.IsNullOrWhiteSpace(Settings.AutoExportFolder)
                 ? Path.Combine(Library.Folder, "Exportadas")
@@ -1242,7 +1395,7 @@ namespace ShotMark
 
         private async Task<bool> CanInstallUpdate()
         {
-            if (_recorder != null || _capturing)
+            if (_recorder != null || _capture != null)
             {
                 await MessageBox.ShowAsync(_updateWindow, "Termine a gravação ou a captura em andamento antes de atualizar.",
                     "ShotMark", MessageBoxButtons.Ok, MessageBoxIcon.Information);

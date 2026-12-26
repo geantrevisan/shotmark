@@ -23,9 +23,12 @@ namespace ShotMark.Platform.Windows
         /// <returns>false if another application already owns the combination.</returns>
         public bool Register(uint modifiers, uint virtualKey, Action action)
         {
-            int id = _nextId++;
+            // Only a successful registration uses up an id: taken combinations are retried for as long
+            // as the app runs, and Windows accepts ids up to 0xBFFF only.
+            int id = _nextId;
             if (!NativeMethods.RegisterHotKey(_window.Handle, id, modifiers | NativeMethods.MOD_NOREPEAT, virtualKey))
                 return false;
+            _nextId++;
             _actions[id] = action;
             return true;
         }
@@ -45,6 +48,7 @@ namespace ShotMark.Platform.Windows
         {
             foreach (var id in _actions.Keys) NativeMethods.UnregisterHotKey(_window.Handle, id);
             _actions.Clear();
+            _nextId = 1;
         }
 
         public void Dispose()

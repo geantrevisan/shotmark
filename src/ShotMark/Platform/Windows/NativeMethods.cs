@@ -99,6 +99,7 @@ namespace ShotMark.Platform.Windows
         // ---- message loop for the hook thread ----
 
         public const uint WM_QUIT = 0x0012;
+        public const uint WM_TIMER = 0x0113;
         public const long WS_EX_TOPMOST = 0x00000008L;
 
         [StructLayout(LayoutKind.Sequential)]
@@ -125,6 +126,14 @@ namespace ShotMark.Platform.Windows
         [DllImport("user32.dll", SetLastError = true)]
         public static extern bool PostThreadMessage(uint idThread, uint msg, IntPtr wParam, IntPtr lParam);
 
+        /// <summary>With no window, the timer posts WM_TIMER to the calling thread's queue. It ends with the thread.</summary>
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern UIntPtr SetTimer(IntPtr hWnd, UIntPtr nIDEvent, uint uElapse, IntPtr lpTimerFunc);
+
+        /// <summary>True when the window's thread has not read its messages for some seconds ("not responding").</summary>
+        [DllImport("user32.dll")]
+        public static extern bool IsHungAppWindow(IntPtr hwnd);
+
         /// <summary>
         /// Brings a window to the foreground even when another application currently owns it
         /// (Windows normally blocks this; attaching to the foreground thread's input lifts the lock).
@@ -132,7 +141,9 @@ namespace ShotMark.Platform.Windows
         public static void ForceForeground(IntPtr hwnd)
         {
             IntPtr fg = GetForegroundWindow();
-            uint fgThread = fg != IntPtr.Zero ? GetWindowThreadProcessId(fg, out _) : 0;
+            // Sharing the input queue of a frozen program would freeze this thread with it (and every
+            // hotkey, which all run here), so a program that is not responding is left alone.
+            uint fgThread = fg != IntPtr.Zero && !IsHungAppWindow(fg) ? GetWindowThreadProcessId(fg, out _) : 0;
             uint me = GetCurrentThreadId();
             bool attached = fgThread != 0 && fgThread != me && AttachThreadInput(me, fgThread, true);
             try

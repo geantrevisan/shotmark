@@ -27,23 +27,38 @@ namespace ShotMark.Platform.Windows
 
         public static bool SetImage(Bitmap image)
         {
+            var (dib, png) = EncodeFormats(image);
+            return Write("Copiar para a área de transferência", () => PutImage(dib, png));
+        }
+
+        /// <summary>Encodes the image (any thread) and returns the step that puts it on the clipboard, in one try.</summary>
+        public static Func<bool> PrepareImage(Bitmap image)
+        {
+            var (dib, png) = EncodeFormats(image);
+            return () => Write("Copiar para a área de transferência", () => PutImage(dib, png), attempts: 1);
+        }
+
+        private static bool PutImage(byte[] dib, byte[]? png)
+        {
+            if (!Put(NativeMethods.CF_DIB, dib)) return false;
+            if (png != null) Put(PngFormat.Value, png);
+            return true;
+        }
+
+        private static (byte[] Dib, byte[]? Png) EncodeFormats(Bitmap image)
+        {
             byte[] dib = DibCodec.Encode(ImageUtil.ToBgra(image), image.PixelSize.Width, image.PixelSize.Height);
             byte[]? png = null;
             try
             {
-                png = ImageUtil.EncodePng(image);
+                png = ImageUtil.CachedPng(image);
             }
             catch (Exception)
             {
                 // PNG is a bonus; the bitmap above is enough for most apps.
             }
 
-            return Write("Copiar para a área de transferência", () =>
-            {
-                if (!Put(NativeMethods.CF_DIB, dib)) return false;
-                if (png != null) Put(PngFormat.Value, png);
-                return true;
-            });
+            return (dib, png);
         }
 
         public static bool SetFiles(IReadOnlyList<string> paths)
@@ -100,11 +115,11 @@ namespace ShotMark.Platform.Windows
         }
 
         /// <summary>Opens the clipboard (waiting while another program holds it), empties it and fills it.</summary>
-        private static bool Write(string context, Func<bool> fill)
+        private static bool Write(string context, Func<bool> fill, int attempts = Attempts)
         {
-            if (!Open(out int error))
+            if (!Open(out int error, attempts))
             {
-                Log.Error(context, new Win32Exception(error));
+                if (attempts > 1) Log.Error(context, new Win32Exception(error)); // with one try, the caller comes back
                 return false;
             }
             try
@@ -123,15 +138,15 @@ namespace ShotMark.Platform.Windows
             }
         }
 
-        private static bool Open(out int error)
+        private static bool Open(out int error, int attempts = Attempts)
         {
             error = 0;
             IntPtr owner = OwnerWindow();
-            for (int attempt = 0; attempt < Attempts; attempt++)
+            for (int attempt = 0; attempt < attempts; attempt++)
             {
                 if (NativeMethods.OpenClipboard(owner)) return true;
                 error = Marshal.GetLastWin32Error();
-                if (attempt < Attempts - 1) Thread.Sleep(RetryDelayMs);
+                if (attempt < attempts - 1) Thread.Sleep(RetryDelayMs);
             }
             return false;
         }

@@ -49,11 +49,12 @@ namespace ShotMark.Platform.Linux
             }
         }
 
-        public bool SetImage(Bitmap image)
+        public bool SetImage(Bitmap image) => SetPng(ImageUtil.CachedPng(image));
+
+        public bool SetPng(byte[] png)
         {
             try
             {
-                byte[] png = ImageUtil.EncodePng(image);
                 return Set(new Dictionary<string, byte[]> { ["image/png"] = png }, "image/png");
             }
             catch (Exception ex)

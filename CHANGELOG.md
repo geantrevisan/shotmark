@@ -8,6 +8,23 @@
   Formato: "## x.y.z — data", seguido de seções "### …" e itens "- …".
 -->
 
+## 1.2.1 — 26/12/2026
+
+### Correções
+- **Atalho que parava de funcionar:** com a janela **Salvar** aberta (ou escondida atrás de outra), nenhum atalho de captura respondia. Agora os atalhos continuam funcionando, e essa janela abre na frente das outras.
+- **Seleção esquecida aberta:** se a tela de seleção ficou aberta fora da vista, o atalho abre uma seleção nova em vez de não fazer nada.
+- **Print Screen no Windows:** o Windows pode desligar em silêncio a captura da tecla depois de muito tempo de uso, suspensão ou lentidão. O ShotMark agora a religa sozinho a cada 10 segundos.
+- **Atalho ocupado por outro programa:** o ShotMark tenta de novo a cada 20 segundos e assume o atalho quando ele for liberado, sem precisar reabrir.
+- **Print Screen segurado** não dispara mais várias capturas.
+- **Programa travado em primeiro plano** (Windows) não trava mais o ShotMark junto.
+- As configurações e o índice de busca são gravados de forma segura: uma queda de energia não apaga mais os atalhos personalizados.
+
+### Desempenho
+- **Seleção mais rápida:** os atalhos não esperam mais uma pausa fixa antes de capturar a tela.
+- **Sem travadas ao capturar e editar:** compactar a imagem, copiar, salvar, exportar e reconhecer texto agora acontecem em segundo plano.
+- **Copiar ficou mais rápido:** a imagem é compactada uma vez só, e de forma mais leve. Os arquivos da biblioteca podem ficar um pouco maiores.
+- **Menos memória:** o ShotMark devolve memória ao sistema pouco depois da última captura, e a gravação de vídeo tem um limite para a fila de quadros.
+
 ## 1.2.0 — 14/12/2026
 
 ### Novidades

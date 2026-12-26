@@ -19,11 +19,15 @@ namespace ShotMark.Platform.Windows
                    ?? OcrEngine.TryCreateFromLanguage(new global::Windows.Globalization.Language("en-US"));
         }
 
+        private static bool _available;
+
         public static bool Available
         {
             get
             {
-                try { return CreateEngine() != null; }
+                // Asked after every capture. Only a yes is remembered: a language can be installed meanwhile.
+                if (_available) return true;
+                try { return _available = CreateEngine() != null; }
                 catch (Exception) { return false; }
             }
         }

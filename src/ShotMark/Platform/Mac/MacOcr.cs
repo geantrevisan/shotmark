@@ -196,7 +196,7 @@ namespace ShotMark.Platform.Mac
             string file = Path.Combine(Path.GetTempPath(), "shotmark-ocr-" + Guid.NewGuid().ToString("N") + ".png");
             try
             {
-                File.WriteAllBytes(file, ImageUtil.EncodePng(image));
+                File.WriteAllBytes(file, ImageUtil.EncodePngFast(image));
                 string? text = RunTesseract(tesseract, file, "por+eng") ?? RunTesseract(tesseract, file, "eng") ?? RunTesseract(tesseract, file, null);
                 if (text == null)
                     throw new InvalidOperationException("O Tesseract não conseguiu ler a imagem. Verifique a instalação (brew install tesseract tesseract-lang).");

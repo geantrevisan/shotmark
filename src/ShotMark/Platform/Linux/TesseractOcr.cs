@@ -30,7 +30,7 @@ namespace ShotMark.Platform.Linux
             int maxSide = Math.Max(image.PixelSize.Width, image.PixelSize.Height);
             if (maxSide > 0 && maxSide < 1200)
                 input = image.CreateScaledBitmap(new PixelSize(image.PixelSize.Width * 2, image.PixelSize.Height * 2), BitmapInterpolationMode.HighQuality);
-            byte[] png = ImageUtil.EncodePng(input);
+            byte[] png = ImageUtil.EncodePngFast(input);
             if (!ReferenceEquals(input, image)) input.Dispose();
 
             return Task.Run(() => Recognize(tesseract, png));

@@ -38,12 +38,13 @@ namespace ShotMark.Platform.Mac
             return result;
         }
 
-        public static bool SetImage(Bitmap image)
+        public static bool SetImage(Bitmap image) => SetPng(ImageUtil.CachedPng(image));
+
+        public static bool SetPng(byte[] png)
         {
             IntPtr pngType = IntPtr.Zero, tiffType = IntPtr.Zero;
             try
             {
-                byte[] png = ImageUtil.EncodePng(image);
                 using var pool = ObjC.Pool.Create();
                 IntPtr pasteboard = Pasteboard();
                 if (pasteboard == IntPtr.Zero) return false;

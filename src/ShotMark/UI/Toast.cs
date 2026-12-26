@@ -50,17 +50,13 @@ namespace ShotMark.UI
             }
         }
 
-        /// <summary>Closes the notification on screen, if any (e.g. before taking a capture).</summary>
-        public static void Hide()
+        /// <summary>Closes the notification on screen (before taking a capture). UI thread only; false when there was none.</summary>
+        public static bool Hide()
         {
-            if (!Dispatcher.UIThread.CheckAccess())
-            {
-                Dispatcher.UIThread.Post(Hide);
-                return;
-            }
             var previous = _current;
             _current = null;
             previous?.Dismiss(fade: false);
+            return previous != null;
         }
 
         private sealed class ToastWindow : Window

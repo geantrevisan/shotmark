@@ -9,6 +9,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media.Imaging;
 using Microsoft.Win32;
+using ShotMark.Core;
 using ShotMark.Services;
 
 namespace ShotMark.Platform.Windows
@@ -96,10 +97,10 @@ namespace ShotMark.Platform.Windows
                 if (includeCursor) DrawCursor(memDc, area);
                 NativeMethods.GdiFlush();
 
-                var bytes = new byte[w * 4 * h];
+                var bytes = GC.AllocateUninitializedArray<byte>(w * 4 * h);
                 Marshal.Copy(bits, bytes, 0, bytes.Length);
                 // Opaque alpha (GDI leaves it undefined).
-                for (int i = 3; i < bytes.Length; i += 4) bytes[i] = 255;
+                ImageUtil.MakeOpaque(bytes);
                 return bytes;
             }
             finally
@@ -367,6 +368,8 @@ namespace ShotMark.Platform.Windows
         }
 
         public bool SetClipboardImage(Bitmap image) => WindowsClipboard.SetImage(image);
+
+        public Func<bool> PrepareClipboardImage(Bitmap image) => WindowsClipboard.PrepareImage(image);
 
         public Bitmap? GetClipboardImage() => WindowsClipboard.GetImage();
 

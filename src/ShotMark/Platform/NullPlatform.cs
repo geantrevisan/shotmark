@@ -92,6 +92,7 @@ namespace ShotMark.Platform
         public void ApplyStartup(bool enabled) { }
 
         public bool SetClipboardImage(Bitmap image) => false;
+        public Func<bool> PrepareClipboardImage(Bitmap image) => () => false;
         public Bitmap? GetClipboardImage() => null;
         public bool SetClipboardFiles(IReadOnlyList<string> paths) => false;
 

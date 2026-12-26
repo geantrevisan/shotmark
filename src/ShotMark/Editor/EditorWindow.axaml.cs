@@ -122,11 +122,17 @@ namespace ShotMark.Editor
             _autosave.Tick += async (_, _) =>
             {
                 _autosave.Stop();
+                if (Surface.IsDragging)
+                {
+                    _autosave.Start(); // not in the middle of a stroke
+                    return;
+                }
                 SaveCurrent(showStatus: false);
                 // Keep the clipboard in sync with the edits, so Ctrl+V elsewhere pastes the annotated image.
                 if (!AppSettings.Current.CopyEditsToClipboard || _doc == null || _doc.Annotations.Count == 0) return;
                 if (await ClipboardHasLayersAsync()) return;
-                if (Flattened() is Bitmap edited) PlatformServices.Current.SetClipboardImage(edited);
+                using var edited = Flattened();
+                if (edited != null) await ImageClipboard.SetAsync(edited);
             };
 
             // Size to the user's screen (or reuse the last position) instead of a fixed 1360×860.
@@ -189,6 +195,7 @@ namespace ShotMark.Editor
 
         public void OpenDocument(CaptureDocument doc)
         {
+            _openRequest++;
             CloseInlineEditor(commit: true);
             SaveCurrent(showStatus: false);
             _doc = doc;
@@ -206,8 +213,11 @@ namespace ShotMark.Editor
             SetStatus($"Aberto: {doc.DisplayName}");
         }
 
+        private int _openRequest;
+
         private async void OpenPath(string path)
         {
+            int request = ++_openRequest;
             try
             {
                 CaptureDocument doc;
@@ -215,12 +225,13 @@ namespace ShotMark.Editor
                 {
                     if (_doc?.FilePath != null && string.Equals(Path.GetFullPath(_doc.FilePath), Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase))
                         return;
-                    doc = DocumentStore.Load(path);
+                    doc = await Task.Run(() => DocumentStore.Load(path));
                 }
                 else
                 {
-                    doc = new CaptureDocument(ImageUtil.LoadFile(path));
+                    doc = new CaptureDocument(await Task.Run(() => ImageUtil.LoadFile(path)));
                 }
+                if (request != _openRequest) return; // something else was opened meanwhile
                 OpenDocument(doc);
             }
             catch (Exception ex)
@@ -229,22 +240,27 @@ namespace ShotMark.Editor
             }
         }
 
-        private void SaveCurrent(bool showStatus)
+        /// <summary>Saves pending edits. The document is read right away; the file is written in the background.</summary>
+        private async void SaveCurrent(bool showStatus)
         {
             _autosave.Stop();
             if (_doc == null || !_dirty) return;
+            var doc = _doc;
+            _dirty = false;
             try
             {
-                DocumentStore.Save(_doc, _doc.FilePath ?? Library.NewPath());
-                _dirty = false;
-                if (showStatus) SetStatus($"Salvo em {_doc.FilePath}");
+                var saving = DocumentStore.SaveAsync(doc, doc.FilePath ?? Library.NewPath());
+                await saving;
+                if (showStatus) SetStatus($"Salvo em {doc.FilePath}");
                 RefreshLibrary();
-                UpdateUi();
             }
             catch (Exception ex)
             {
+                Log.Error("Salvar captura", ex);
+                if (ReferenceEquals(doc, _doc)) _dirty = true; // still unsaved: the next edit or Ctrl+S tries again
                 SetStatus("Erro ao salvar: " + ex.Message);
             }
+            UpdateUi();
         }
 
         private void OnDocumentChanged()
@@ -389,11 +405,11 @@ namespace ShotMark.Editor
             await PasteFromClipboardAsync();
         }
 
-        private void CopyToClipboard()
+        private async void CopyToClipboard()
         {
-            var img = Flattened();
+            using var img = Flattened();
             if (img == null) return;
-            bool ok = PlatformServices.Current.SetClipboardImage(img);
+            bool ok = await ImageClipboard.SetAsync(img);
             if (ok) _layersFallback = null;
             SetStatus(ok
                 ? "Imagem copiada para a área de transferência."
@@ -1426,10 +1442,14 @@ namespace ShotMark.Editor
             if (file == null) return;
             try
             {
-                if (string.Equals(Path.GetExtension(file), ".pdf", StringComparison.OrdinalIgnoreCase))
-                    PdfWriter.WriteImage(img, file);
-                else
-                    ImageUtil.SaveImage(img, file);
+                SetStatus("Exportando…");
+                await Task.Run(() =>
+                {
+                    if (string.Equals(Path.GetExtension(file), ".pdf", StringComparison.OrdinalIgnoreCase))
+                        PdfWriter.WriteImage(img, file);
+                    else
+                        ImageUtil.SaveImage(img, file);
+                });
                 SetStatus($"Exportado para {file}");
             }
             catch (Exception ex)
@@ -1454,7 +1474,8 @@ namespace ShotMark.Editor
             Cursor = new Cursor(StandardCursorType.Wait);
             try
             {
-                string text = await PlatformServices.Current.RecognizeTextAsync(doc.Image);
+                var image = doc.Image;
+                string text = await Task.Run(() => PlatformServices.Current.RecognizeTextAsync(image));
                 Cursor = Cursor.Default;
                 if (string.IsNullOrWhiteSpace(text))
                 {
@@ -1600,6 +1621,7 @@ namespace ShotMark.Editor
                         _history.Clear();
                         Surface.SetDocument(null);
                     }
+                    if (DocumentStore.IsPending(item.Path)) DocumentStore.FlushPending(); // or it would be written again
                     File.Delete(item.Path);
                     LibraryIndex.Remove(item.Path);
                 }
@@ -1753,6 +1775,7 @@ namespace ShotMark.Editor
         {
             CloseInlineEditor(commit: true);
             SaveCurrent(showStatus: false);
+            DocumentStore.FlushPending(); // the app may be exiting right after this
 
             var s = AppSettings.Current;
             if (_normalBounds != null) s.EditorBounds = _normalBounds;

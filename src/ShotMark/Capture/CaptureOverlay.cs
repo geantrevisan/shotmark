@@ -120,6 +120,14 @@ namespace ShotMark.Capture
 
         public CaptureAction Action { get; private set; } = CaptureAction.Edit;
 
+        private readonly long _createdAt = Environment.TickCount64;
+
+        /// <summary>How long the overlay has been open.</summary>
+        public TimeSpan Age => TimeSpan.FromMilliseconds(Environment.TickCount64 - _createdAt);
+
+        /// <summary>Closes the overlay without a result, as Esc does.</summary>
+        public void Dismiss() => Cancel();
+
         /// <summary>Shows the overlay; the task completes when it closes (then read <see cref="Result"/> and <see cref="Action"/>).</summary>
         public Task ShowAsync()
         {
@@ -201,6 +209,8 @@ namespace ShotMark.Capture
         private IntPtr _levelsWindow;
         private SnapRegion? _hoverWindow;
         private int _requestId;
+        private bool _stopped;
+        private bool _lookupRunning, _lookupAgain;
 
         private PixelRect _drag;
         private bool _isDown;
@@ -245,6 +255,7 @@ namespace ShotMark.Capture
         /// <summary>Called when the window closes: no timer or pending lookup may touch the surface afterwards.</summary>
         public void Stop()
         {
+            _stopped = true;
             _elementTimer.Stop();
             _flashTimer.Stop();
             _requestId++;
@@ -366,7 +377,17 @@ namespace ShotMark.Capture
         private void RequestElements()
         {
             _elementTimer.Stop();
-            if (_isDown || _hoverWindow is not SnapRegion window || window.Window == IntPtr.Zero) return;
+            if (_isDown || _adjusting || _hoverWindow is not SnapRegion window || window.Window == IntPtr.Zero) return;
+
+            // One lookup at a time: a program that is slow (or frozen) would otherwise pile up blocked
+            // threads at every pause of the mouse, until nothing else could run in the background.
+            if (_lookupRunning)
+            {
+                _lookupAgain = true;
+                return;
+            }
+            _lookupRunning = true;
+            _lookupAgain = false;
 
             int id = ++_requestId;
             int sx = _curX + _virtual.X, sy = _curY + _virtual.Y;
@@ -374,13 +395,15 @@ namespace ShotMark.Capture
             Task.Run(() => ScreenCapturer.ElementChain(window.Window, sx, sy, virt, window.Rect))
                 .ContinueWith(t =>
                 {
-                    if (t.IsFaulted)
+                    _ = t.Exception; // observed: a failed lookup just means no finer elements
+                    var chain = t.IsCompletedSuccessfully ? t.Result : null;
+                    Dispatcher.UIThread.Post(() =>
                     {
-                        _ = t.Exception; // observed: a failed lookup just means no finer elements
-                        return;
-                    }
-                    var chain = t.Result;
-                    Dispatcher.UIThread.Post(() => ApplyElements(id, window, chain));
+                        _lookupRunning = false;
+                        if (_stopped) return;
+                        if (chain != null) ApplyElements(id, window, chain);
+                        if (_lookupAgain) RequestElements();
+                    });
                 }, TaskScheduler.Default);
         }
 
@@ -737,13 +760,29 @@ namespace ShotMark.Capture
                 : Contains(_sel, _curX, _curY) ? SizeAllCursor : CrossCursor;
         }
 
-        private static Geometry Dim(Rect full, Rect hole) =>
-            new CombinedGeometry(GeometryCombineMode.Exclude, new RectangleGeometry(full), new RectangleGeometry(hole));
+        /// <summary>Darkens everything but the hole: four plain rectangles, much cheaper to draw than a cut-out shape.</summary>
+        private static void DrawDim(DrawingContext dc, Rect full, Rect hole)
+        {
+            hole = hole.Intersect(full);
+            if (hole.Width <= 0 || hole.Height <= 0)
+            {
+                dc.DrawRectangle(DimBrush, null, full);
+                return;
+            }
+            // The edges fall on whole pixels; without smoothing no seam can show between the pieces.
+            using (dc.PushRenderOptions(new RenderOptions { EdgeMode = EdgeMode.Aliased }))
+            {
+                dc.DrawRectangle(DimBrush, null, new Rect(full.X, full.Y, full.Width, hole.Y - full.Y));
+                dc.DrawRectangle(DimBrush, null, new Rect(full.X, hole.Bottom, full.Width, full.Bottom - hole.Bottom));
+                dc.DrawRectangle(DimBrush, null, new Rect(full.X, hole.Y, hole.X - full.X, hole.Height));
+                dc.DrawRectangle(DimBrush, null, new Rect(hole.Right, hole.Y, full.Right - hole.Right, hole.Height));
+            }
+        }
 
         private void RenderAdjust(DrawingContext dc, Rect full)
         {
             var r = ToDip(_sel);
-            dc.DrawGeometry(DimBrush, null, Dim(full, r));
+            DrawDim(dc, full, r);
             dc.DrawRectangle(null, SelectionPen, r);
 
             foreach (var hp in HandlePoints())
@@ -793,7 +832,7 @@ namespace ShotMark.Capture
             double barH = h + pad * 2;
 
             const string tip = "Arraste as alças para ajustar  ·  Enter: editar  ·  Ctrl+C: copiar  ·  Esc: cancelar  ·  Para ir direto ao editor: Configurações › Geral";
-            var tipText = MakeText(tip, 11.5, MutedText, FontWeight.Normal);
+            var tipText = CreateText(tip, 11.5, MutedText, FontWeight.Normal);
             tipText.MaxTextWidth = Math.Max(60, mon.Width - margin * 2 - 16);
             tipText.MaxLineCount = 1;
             tipText.Trimming = TextTrimming.CharacterEllipsis;
@@ -894,7 +933,7 @@ namespace ShotMark.Capture
             if (sel is PixelRect s)
             {
                 var r = ToDip(s);
-                dc.DrawGeometry(DimBrush, null, Dim(full, r));
+                DrawDim(dc, full, r);
                 if (!_dragging) dc.DrawRectangle(HoverFill, null, r);
                 dc.DrawRectangle(null, SelectionPen, r);
 
@@ -1058,7 +1097,18 @@ namespace ShotMark.Capture
             return rect;
         }
 
-        private static FormattedText MakeText(string text, double size, IBrush brush, FontWeight weight) =>
+        // The same few texts (help line, buttons) are drawn at every mouse move: laying them out once is enough.
+        private readonly Dictionary<(string, double, IBrush, FontWeight), FormattedText> _textCache = new();
+
+        private FormattedText MakeText(string text, double size, IBrush brush, FontWeight weight)
+        {
+            var key = (text, size, brush, weight);
+            if (_textCache.TryGetValue(key, out var cached)) return cached;
+            if (_textCache.Count > 200) _textCache.Clear(); // sizes and coordinates change all the time
+            return _textCache[key] = CreateText(text, size, brush, weight);
+        }
+
+        private static FormattedText CreateText(string text, double size, IBrush brush, FontWeight weight) =>
             new FormattedText(text, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, Fonts.Typeface("Segoe UI", weight), size, brush);
     }
 }
