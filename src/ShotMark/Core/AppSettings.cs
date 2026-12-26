@@ -150,7 +150,7 @@ namespace ShotMark.Core
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
-                File.WriteAllText(FilePath, JsonSerializer.Serialize(this, Json));
+                SafeFile.WriteAllText(FilePath, JsonSerializer.Serialize(this, Json));
             }
             catch (Exception)
             {

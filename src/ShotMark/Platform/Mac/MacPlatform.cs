@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media.Imaging;
+using ShotMark.Core;
 using ShotMark.Services;
 
 namespace ShotMark.Platform.Mac
@@ -282,6 +283,12 @@ namespace ShotMark.Platform.Mac
         }
 
         public bool SetClipboardImage(Bitmap image) => MacClipboard.SetImage(image);
+
+        public Func<bool> PrepareClipboardImage(Bitmap image)
+        {
+            byte[] png = ImageUtil.CachedPng(image);
+            return () => MacClipboard.SetPng(png);
+        }
 
         public Bitmap? GetClipboardImage() => MacClipboard.GetImage();
 

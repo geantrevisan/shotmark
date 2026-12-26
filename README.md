@@ -202,13 +202,13 @@ Para gerar um PNG/JPG final, use **Exportar** ou **Copiar**.
 
 ## Gerar o instalador
 
-- **Windows (local):** `build-installer.cmd 1.2.0` gera em `dist\` o ZIP portátil, o `SHA256SUMS.txt` e, se o [Inno Setup 6](https://jrsoftware.org/isinfo.php) estiver instalado (`winget install JRSoftware.InnoSetup`), o `ShotMark-Setup-1.2.0.exe`.
-- **Linux / macOS (local):** `./build-unix.sh 1.2.0 linux-x64` gera `dist/ShotMark-1.2.0-linux-x64.tar.gz`; `./build-unix.sh 1.2.0 osx-arm64` (rodando num Mac) gera `dist/ShotMark-1.2.0-macos-arm64.zip` com o `ShotMark.app`.
+- **Windows (local):** `build-installer.cmd 1.2.1` gera em `dist\` o ZIP portátil, o `SHA256SUMS.txt` e, se o [Inno Setup 6](https://jrsoftware.org/isinfo.php) estiver instalado (`winget install JRSoftware.InnoSetup`), o `ShotMark-Setup-1.2.1.exe`.
+- **Linux / macOS (local):** `./build-unix.sh 1.2.1 linux-x64` gera `dist/ShotMark-1.2.1-linux-x64.tar.gz`; `./build-unix.sh 1.2.1 osx-arm64` (rodando num Mac) gera `dist/ShotMark-1.2.1-macos-arm64.zip` com o `ShotMark.app`.
 - **GitHub (automático):** ao enviar uma tag de versão, o GitHub Actions compila nos três sistemas, gera o instalador do Windows, os pacotes de Linux (x64 e arm64) e macOS (Apple Silicon e Intel) e os checksums, e publica a release:
 
 ```
-git tag v1.2.0
-git push origin v1.2.0
+git tag v1.2.1
+git push origin v1.2.1
 ```
 
 Antes de criar a tag, escreva a seção da versão no [`CHANGELOG.md`](CHANGELOG.md): ela vira o texto da release no GitHub, aparece na janela de atualização e no botão **Novidades** do app.

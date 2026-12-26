@@ -114,6 +114,11 @@ namespace ShotMark.Platform
         void ApplyStartup(bool enabled);
 
         bool SetClipboardImage(Bitmap image);
+        /// <summary>
+        /// The slow half of <see cref="SetClipboardImage"/>, safe to call on any thread: builds the clipboard
+        /// formats and returns the quick half, to be called on the UI thread (false = clipboard busy, try again).
+        /// </summary>
+        Func<bool> PrepareClipboardImage(Bitmap image);
         Bitmap? GetClipboardImage();
         /// <summary>Puts files on the clipboard so they can be pasted in a file manager / chat.</summary>
         bool SetClipboardFiles(IReadOnlyList<string> paths);

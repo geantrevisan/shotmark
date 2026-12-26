@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
+using System.Threading;
 
 namespace ShotMark.Core
 {
@@ -20,6 +21,7 @@ namespace ShotMark.Core
         private static Dictionary<string, string> Load()
         {
             if (_cache != null && _cacheFolder == Library.Folder) return _cache;
+            Flush(); // the library moved: what is pending belongs to the old folder
             _cacheFolder = Library.Folder;
             try
             {
@@ -50,7 +52,7 @@ namespace ShotMark.Core
             lock (Gate)
             {
                 Load()[Path.GetFileName(path)] = text ?? "";
-                Save();
+                SaveSoon();
             }
         }
 
@@ -58,20 +60,41 @@ namespace ShotMark.Core
         {
             lock (Gate)
             {
-                if (Load().Remove(Path.GetFileName(path))) Save();
+                if (Load().Remove(Path.GetFileName(path))) SaveSoon();
             }
         }
 
-        private static void Save()
+        private const int SaveDelayMs = 2000;
+        private static Timer? _timer;
+        private static bool _unsaved;
+
+        /// <summary>
+        /// The whole file is rewritten each time, so changes that come together (indexing old captures,
+        /// deleting many) are written once, on a worker thread.
+        /// </summary>
+        private static void SaveSoon()
         {
-            try
+            _unsaved = true;
+            _timer ??= new Timer(_ => Flush());
+            _timer.Change(SaveDelayMs, Timeout.Infinite);
+        }
+
+        /// <summary>Writes pending changes now (also called on exit).</summary>
+        public static void Flush()
+        {
+            lock (Gate)
             {
-                Directory.CreateDirectory(Library.Folder);
-                File.WriteAllText(IndexPath, JsonSerializer.Serialize(_cache));
-            }
-            catch (Exception)
-            {
-                // The index is only a search aid.
+                if (!_unsaved || _cache == null || _cacheFolder == null) return;
+                _unsaved = false;
+                try
+                {
+                    Directory.CreateDirectory(_cacheFolder);
+                    SafeFile.WriteAllText(Path.Combine(_cacheFolder, "index.json"), JsonSerializer.Serialize(_cache));
+                }
+                catch (Exception)
+                {
+                    // The index is only a search aid.
+                }
             }
         }
     }

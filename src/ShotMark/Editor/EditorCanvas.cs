@@ -131,6 +131,9 @@ namespace ShotMark.Editor
             }
         }
 
+        /// <summary>True while the user is drawing, moving or reshaping something with the mouse.</summary>
+        public bool IsDragging => _drawing != null || _moving || _handle >= 0;
+
         /// <summary>Primary (last picked) selected layer.</summary>
         public Annotation? Selected => _selection.Count > 0 ? _selection[^1] : null;
 

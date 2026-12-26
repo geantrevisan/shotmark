@@ -256,6 +256,58 @@ namespace ShotMark.Services
                 Expect(clone.Count == doc.Annotations.Count && !ReferenceEquals(clone[0], doc.Annotations[0]), "Clone");
             });
 
+            await StepAsync("salvar em segundo plano", async () =>
+            {
+                // Each save keeps the state of its own moment, and the last one asked for stays on disk.
+                string path = Out("background.smk");
+                var edited = new CaptureDocument(baseImage);
+                var saves = new List<Task>();
+                for (int i = 1; i <= 5; i++)
+                {
+                    edited.Annotations.Add(new RectangleAnnotation { X1 = i, Y1 = i, X2 = 100, Y2 = 80 });
+                    saves.Add(DocumentStore.SaveAsync(edited, path));
+                }
+                Expect(edited.FilePath == path, "SaveAsync: FilePath deveria valer na hora");
+                edited.Annotations.Clear(); // edits made after asking must not reach the file
+                Expect(DocumentStore.Load(path).Annotations.Count == 5, "SaveAsync: Load não esperou a última gravação");
+                await Task.WhenAll(saves);
+                Expect(!DocumentStore.IsPending(path), "SaveAsync: continua pendente depois de gravar");
+                Expect(!File.Exists(path + ".tmp"), "SaveAsync: sobrou arquivo temporário");
+
+                // A failed save is reported, and does not stop the next ones.
+                bool failed = false;
+                try { await DocumentStore.SaveAsync(new CaptureDocument(baseImage), Path.Combine(path, "dentro-de-um-arquivo.smk")); }
+                catch (Exception) { failed = true; }
+                Expect(failed, "SaveAsync: a falha não foi informada");
+                await DocumentStore.SaveAsync(edited, path);
+                Expect(DocumentStore.Load(path).Annotations.Count == 0, "SaveAsync: parou depois de uma falha");
+            });
+
+            Step("PNG rápido e transparência", () =>
+            {
+                var translucent = ImageUtil.AddShadow(ImageUtil.Crop(baseImage, new PixelRect(0, 0, 121, 83)), 20);
+                foreach (var (image, name) in new[] { (baseImage, "opaca"), (translucent, "com sombra") })
+                {
+                    var decoded = ImageUtil.Decode(new MemoryStream(ImageUtil.EncodePngFast(image)));
+                    Expect(ImageUtil.ToBgra(decoded).AsSpan().SequenceEqual(ImageUtil.ToBgra(image)), $"EncodePngFast: os pixels mudaram (imagem {name})");
+                    Expect(ReferenceEquals(ImageUtil.CachedPng(image), ImageUtil.CachedPng(image)), "CachedPng: compactou duas vezes");
+                }
+
+                // Every position matters: whole SIMD blocks and the leftover pixels at the end.
+                var pixels = new byte[37 * 4];
+                Array.Fill(pixels, (byte)255);
+                Expect(ImageUtil.IsOpaque(pixels), "IsOpaque: imagem opaca");
+                for (int i = 0; i < 37; i++)
+                {
+                    pixels[i * 4 + 3] = 254;
+                    Expect(!ImageUtil.IsOpaque(pixels), $"IsOpaque: pixel {i}");
+                    pixels[i * 4 + 3] = 255;
+                }
+                var dark = new byte[37 * 4];
+                ImageUtil.MakeOpaque(dark);
+                Expect(ImageUtil.IsOpaque(dark) && dark.Where((_, i) => i % 4 != 3).All(b => b == 0), "MakeOpaque");
+            });
+
             Step("formato da versão Windows", () =>
             {
                 // Exactly what ShotMark 1.1.0 for Windows writes into document.json.

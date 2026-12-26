@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media.Imaging;
+using ShotMark.Core;
 using ShotMark.Services;
 
 namespace ShotMark.Platform.Linux
@@ -251,6 +252,12 @@ namespace ShotMark.Platform.Linux
         public void ApplyStartup(bool enabled) => LinuxStartup.Apply(enabled);
 
         public bool SetClipboardImage(Bitmap image) => _clipboard.SetImage(image);
+
+        public Func<bool> PrepareClipboardImage(Bitmap image)
+        {
+            byte[] png = ImageUtil.CachedPng(image);
+            return () => _clipboard.SetPng(png);
+        }
 
         public Bitmap? GetClipboardImage() => _clipboard.GetImage();
 

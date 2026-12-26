@@ -22,12 +22,21 @@ namespace ShotMark.Core
 
         public string FileName => System.IO.Path.GetFileNameWithoutExtension(Path);
 
+        private string? _haystack, _haystackText;
+
         /// <summary>Case- and accent-insensitive match on name, date and recognised text.</summary>
         public bool Matches(string query)
         {
             string q = Fold(query);
             if (q.Length == 0) return true;
-            string hay = Fold(FileName + " " + Modified.ToString("dd/MM/yyyy HH:mm") + " " + (LibraryIndex.Get(Path) ?? ""));
+            // Folding is slow for long texts and this runs for every item at every key typed in the search box.
+            string? text = LibraryIndex.Get(Path);
+            if (_haystack == null || !ReferenceEquals(text, _haystackText))
+            {
+                _haystack = Fold(FileName + " " + Modified.ToString("dd/MM/yyyy HH:mm") + " " + (text ?? ""));
+                _haystackText = text;
+            }
+            string hay = _haystack;
             foreach (var term in q.Split(' ', StringSplitOptions.RemoveEmptyEntries))
             {
                 if (!hay.Contains(term)) return false;
@@ -65,7 +74,7 @@ namespace ShotMark.Core
             string baseName = AppSettings.Current.BuildFileName(DateTime.Now);
             string path = System.IO.Path.Combine(Folder, baseName + DocumentStore.Extension);
             int i = 2;
-            while (File.Exists(path))
+            while (File.Exists(path) || DocumentStore.IsPending(path))
             {
                 path = System.IO.Path.Combine(Folder, $"{baseName} ({i++}){DocumentStore.Extension}");
             }

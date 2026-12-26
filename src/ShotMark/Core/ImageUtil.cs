@@ -1,12 +1,14 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
 using SkiaSharp;
+using Simd = System.Numerics.Vector;
 
 namespace ShotMark.Core
 {
@@ -29,12 +31,7 @@ namespace ShotMark.Core
             if (bgra.Length < (long)width * height * 4) throw new ArgumentException("Dados de imagem incompletos.", nameof(bgra));
 
             // Screenshots are opaque: saying so lets the renderer skip blending and keeps the pixels exact.
-            bool opaque = true;
-            int n = width * height * 4;
-            for (int i = 3; i < n; i += 4)
-            {
-                if (bgra[i] != 255) { opaque = false; break; }
-            }
+            bool opaque = IsOpaque(bgra.AsSpan(0, width * height * 4));
 
             var handle = GCHandle.Alloc(bgra, GCHandleType.Pinned);
             try
@@ -48,6 +45,35 @@ namespace ShotMark.Core
             }
         }
 
+        private const uint AlphaMask = 0xFF000000;
+
+        /// <summary>True when every pixel has alpha 255.</summary>
+        public static bool IsOpaque(ReadOnlySpan<byte> bgra)
+        {
+            var pixels = MemoryMarshal.Cast<byte, uint>(bgra);
+            var blocks = MemoryMarshal.Cast<uint, System.Numerics.Vector<uint>>(pixels);
+            var mask = new System.Numerics.Vector<uint>(AlphaMask);
+            foreach (var v in blocks)
+            {
+                if (!Simd.EqualsAll(v & mask, mask)) return false;
+            }
+            foreach (uint p in pixels.Slice(blocks.Length * System.Numerics.Vector<uint>.Count))
+            {
+                if ((p & AlphaMask) != AlphaMask) return false;
+            }
+            return true;
+        }
+
+        /// <summary>Sets the alpha of every pixel to 255, in place.</summary>
+        public static void MakeOpaque(Span<byte> bgra)
+        {
+            var pixels = MemoryMarshal.Cast<byte, uint>(bgra);
+            var blocks = MemoryMarshal.Cast<uint, System.Numerics.Vector<uint>>(pixels);
+            var mask = new System.Numerics.Vector<uint>(AlphaMask);
+            for (int i = 0; i < blocks.Length; i++) blocks[i] |= mask;
+            for (int i = blocks.Length * System.Numerics.Vector<uint>.Count; i < pixels.Length; i++) pixels[i] |= AlphaMask;
+        }
+
         /// <summary>The image's pixels as straight BGRA, top-down, stride = width * 4.</summary>
         public static byte[] ToBgra(Bitmap image) =>
             ToBgra(image, new PixelRect(0, 0, image.PixelSize.Width, image.PixelSize.Height));
@@ -57,7 +83,7 @@ namespace ShotMark.Core
         {
             area = Clamp(area, image);
             if (area.Width < 1 || area.Height < 1) return Array.Empty<byte>();
-            var result = new byte[area.Width * area.Height * 4];
+            var result = GC.AllocateUninitializedArray<byte>(area.Width * area.Height * 4);
 
             if (TryCopyNative(image, area, result)) return result;
 
@@ -106,7 +132,7 @@ namespace ShotMark.Core
                     }
                     else if (alpha == AlphaFormat.Opaque)
                     {
-                        for (byte* q = p + 3; q < end; q += 4) *q = 255;
+                        MakeOpaque(result);
                     }
                 }
                 return true;
@@ -135,7 +161,7 @@ namespace ShotMark.Core
             var pixels = ToBgra(source);
             if (dropAlpha)
             {
-                for (int i = 3; i < pixels.Length; i += 4) pixels[i] = 255;
+                MakeOpaque(pixels);
             }
             return FromBgra(pixels, source.PixelSize.Width, source.PixelSize.Height);
         }
@@ -248,6 +274,30 @@ namespace ShotMark.Core
                 // Only plain bitmaps can be scaled directly (not the result of Flatten, for instance).
                 return Normalize(image).CreateScaledBitmap(size, BitmapInterpolationMode.HighQuality);
             }
+        }
+
+        /// <summary>
+        /// The annotated image, drawn already reduced to at most <paramref name="maxSize"/> pixels on its longest
+        /// side (the library preview: no full-size copy of the capture is made). UI thread only.
+        /// </summary>
+        public static Bitmap FlattenPreview(Bitmap image, IEnumerable<Annotation> annotations, int maxSize)
+        {
+            int w = image.PixelSize.Width, h = image.PixelSize.Height;
+            double scale = Math.Min(1.0, (double)maxSize / Math.Max(w, h));
+            var size = new PixelSize(Math.Max(1, (int)Math.Round(w * scale)), Math.Max(1, (int)Math.Round(h * scale)));
+            var ctx = new RenderContext { BaseImage = image };
+            var rtb = new RenderTargetBitmap(size, Dpi);
+            using (var dc = rtb.CreateDrawingContext())
+            using (dc.PushRenderOptions(new RenderOptions { BitmapInterpolationMode = BitmapInterpolationMode.HighQuality }))
+            using (dc.PushTransform(Matrix.CreateScale((double)size.Width / w, (double)size.Height / h)))
+            {
+                dc.DrawImage(image, new Rect(0, 0, w, h));
+                foreach (var a in annotations)
+                {
+                    if (a.Visible) a.Draw(dc, ctx);
+                }
+            }
+            return rtb;
         }
 
         /// <summary>Surrounds the image with a solid border.</summary>
@@ -376,12 +426,64 @@ namespace ShotMark.Core
 
         // ---- files --------------------------------------------------------------------
 
+        /// <summary>PNG with the best compression, for files the user keeps or shares.</summary>
         public static byte[] EncodePng(Bitmap image)
         {
             using var ms = new MemoryStream();
             image.Save(ms);
             return ms.ToArray();
         }
+
+        /// <summary>
+        /// PNG several times faster to make than <see cref="EncodePng"/>, for a slightly larger file: the
+        /// same pixels, for the clipboard and the library, where the user is waiting.
+        /// </summary>
+        public static byte[] EncodePngFast(Bitmap image)
+        {
+            int w = image.PixelSize.Width, h = image.PixelSize.Height;
+            var pixels = ToBgra(image);
+            var info = new SKImageInfo(w, h, SKColorType.Bgra8888, IsOpaque(pixels) ? SKAlphaType.Opaque : SKAlphaType.Unpremul);
+            var handle = GCHandle.Alloc(pixels, GCHandleType.Pinned);
+            try
+            {
+                using var pixmap = new SKPixmap(info, handle.AddrOfPinnedObject(), w * 4);
+                using var data = pixmap.Encode(new SKPngEncoderOptions(SKPngEncoderFilterFlags.Up, 1));
+                return data != null ? data.ToArray() : EncodePng(image);
+            }
+            finally
+            {
+                handle.Free();
+            }
+        }
+
+        // Images never change, so the PNG of one is made once: the clipboard and the library share it, and
+        // saving again after every edit costs nothing. An entry goes away together with its image.
+        private static readonly ConditionalWeakTable<Bitmap, Lazy<byte[]>> PngCache = new ConditionalWeakTable<Bitmap, Lazy<byte[]>>();
+
+        /// <summary><see cref="EncodePngFast"/> remembered for as long as the image lives. Do not change the returned array.</summary>
+        public static byte[] CachedPng(Bitmap image)
+        {
+            // The factory must not capture the image strongly from the cached value once it has run.
+            var lazy = PngCache.GetValue(image, static img =>
+            {
+                var weak = new WeakReference<Bitmap>(img);
+                return new Lazy<byte[]>(() => weak.TryGetTarget(out var target) ? EncodePngFast(target) : Array.Empty<byte>());
+            });
+            try
+            {
+                byte[] png = lazy.Value;
+                GC.KeepAlive(image);
+                return png;
+            }
+            catch (Exception)
+            {
+                PngCache.Remove(image); // e.g. out of memory: the next save must try again
+                throw;
+            }
+        }
+
+        /// <summary>Remembers the PNG an image was just read from.</summary>
+        internal static void RememberPng(Bitmap image, byte[] png) => PngCache.AddOrUpdate(image, new Lazy<byte[]>(png));
 
         /// <summary>JPEG bytes; transparent areas become white (JPEG has no alpha channel).</summary>
         public static byte[] EncodeJpeg(Bitmap image, int quality)

@@ -16,6 +16,8 @@ namespace ShotMark.Capture
     /// </summary>
     public sealed class ScreenRecorder
     {
+        private const long MaxQueueBytes = 384L * 1024 * 1024;
+
         private readonly PixelRect _area;
         private readonly int _fps;
         private readonly bool _cursor;
@@ -36,7 +38,10 @@ namespace ShotMark.Capture
             _cursor = cursor;
             _gif = gif;
             _path = path;
-            _queue = new BlockingCollection<(byte[], TimeSpan)>(_fps * 3);
+            // Up to 3 s of frames may wait for the encoder, within a memory limit: at 4K a frame takes 33 MB.
+            long frameBytes = Math.Max(1L, (long)area.Width * area.Height * 4);
+            int capacity = (int)Math.Max(4, Math.Min(_fps * 3, MaxQueueBytes / frameBytes));
+            _queue = new BlockingCollection<(byte[], TimeSpan)>(capacity);
         }
 
         public string OutputPath => _path;

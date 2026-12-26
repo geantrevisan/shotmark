@@ -5,6 +5,8 @@ using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Threading;
+using System.Threading.Tasks;
 using Avalonia.Media.Imaging;
 
 namespace ShotMark.Core
@@ -64,12 +66,44 @@ namespace ShotMark.Core
             public List<Annotation> Annotations { get; set; } = new List<Annotation>();
         }
 
-        /// <summary>Writes the project file. UI thread only (the preview is rendered with the annotations).</summary>
-        public static void Save(CaptureDocument doc, string path)
+        /// <summary>One project file waiting to be written (a snapshot: later edits do not affect it).</summary>
+        private sealed class PendingWrite
         {
-            var dir = Path.GetDirectoryName(path);
-            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            public string Path = "";
+            public byte[] Manifest = Array.Empty<byte>();
+            public Bitmap? Image;
+            public Bitmap? Preview;
+        }
 
+        private static readonly object Gate = new object();
+        private static readonly List<PendingWrite> Pending = new List<PendingWrite>();
+        private static Task _lastWrite = Task.CompletedTask;
+
+        /// <summary>True while the file is queued or being written (it may not exist on disk yet).</summary>
+        public static bool IsPending(string path)
+        {
+            lock (Gate) return Pending.Exists(p => string.Equals(p.Path, path, StringComparison.OrdinalIgnoreCase));
+        }
+
+        /// <summary>Waits for every queued file to be on disk (before exiting, or before reading a file just saved).</summary>
+        public static void FlushPending(int timeoutMs = 20000)
+        {
+            Task last;
+            lock (Gate) last = _lastWrite;
+            try { last.Wait(timeoutMs); }
+            catch (AggregateException) { /* reported to whoever asked for that save */ }
+        }
+
+        /// <summary>Writes the project file and waits for it. UI thread only, see <see cref="SaveAsync"/>.</summary>
+        public static void Save(CaptureDocument doc, string path) => SaveAsync(doc, path).GetAwaiter().GetResult();
+
+        /// <summary>
+        /// Takes a snapshot of the document and writes it in the background, in the order of the calls.
+        /// UI thread only (the preview is rendered with the annotations); <see cref="CaptureDocument.FilePath"/>
+        /// is set right away. The task fails when the file could not be written.
+        /// </summary>
+        public static Task SaveAsync(CaptureDocument doc, string path)
+        {
             var manifest = new Manifest
             {
                 Id = doc.Id,
@@ -77,9 +111,42 @@ namespace ShotMark.Core
                 Annotations = doc.Annotations,
             };
 
-            byte[] imageBytes = ImageUtil.EncodePng(doc.Image);
-            byte[] previewBytes = ImageUtil.EncodePng(ImageUtil.Thumbnail(ImageUtil.Flatten(doc.Image, doc.Annotations), 360));
-            byte[] manifestBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(manifest, AnnotationSerializer.Options));
+            var write = new PendingWrite
+            {
+                Path = path,
+                Manifest = JsonSerializer.SerializeToUtf8Bytes(manifest, AnnotationSerializer.Options),
+                Image = doc.Image,
+                Preview = ImageUtil.FlattenPreview(doc.Image, doc.Annotations, 360),
+            };
+            doc.FilePath = path;
+
+            lock (Gate)
+            {
+                Pending.Add(write);
+                return _lastWrite = _lastWrite.ContinueWith(_ =>
+                {
+                    try
+                    {
+                        Write(write);
+                    }
+                    finally
+                    {
+                        write.Preview?.Dispose();
+                        write.Image = write.Preview = null; // the finished task stays referenced: don't keep the capture alive
+                        lock (Gate) Pending.Remove(write);
+                    }
+                }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+            }
+        }
+
+        private static void Write(PendingWrite write)
+        {
+            string path = write.Path;
+            var dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+
+            byte[] imageBytes = ImageUtil.CachedPng(write.Image!);
+            byte[] previewBytes = ImageUtil.EncodePngFast(write.Preview!);
 
             // Write to a temp file first so a crash never leaves a half-written project.
             string temp = path + ".tmp";
@@ -87,22 +154,29 @@ namespace ShotMark.Core
             using (var zip = new ZipArchive(fs, ZipArchiveMode.Create))
             {
                 WriteEntry(zip, ImageEntry, imageBytes, CompressionLevel.NoCompression);
-                WriteEntry(zip, ManifestEntry, manifestBytes, CompressionLevel.Optimal);
+                WriteEntry(zip, ManifestEntry, write.Manifest, CompressionLevel.Optimal);
                 WriteEntry(zip, PreviewEntry, previewBytes, CompressionLevel.NoCompression);
             }
             File.Move(temp, path, overwrite: true);
-            doc.FilePath = path;
         }
 
         /// <summary>Reads a project file. Safe to call from a background thread.</summary>
         public static CaptureDocument Load(string path)
         {
+            if (IsPending(path)) FlushPending();
             using var fs = File.OpenRead(path);
             using var zip = new ZipArchive(fs, ZipArchiveMode.Read);
 
             var imageEntry = zip.GetEntry(ImageEntry) ?? throw new InvalidDataException("Arquivo .smk sem imagem.");
-            Bitmap image;
-            using (var s = imageEntry.Open()) image = ImageUtil.Decode(s);
+            byte[] png;
+            using (var s = imageEntry.Open())
+            using (var ms = new MemoryStream())
+            {
+                s.CopyTo(ms);
+                png = ms.ToArray();
+            }
+            var image = ImageUtil.Decode(new MemoryStream(png));
+            ImageUtil.RememberPng(image, png); // saving the edits writes the same picture back
 
             var doc = new CaptureDocument(image) { FilePath = path };
 
