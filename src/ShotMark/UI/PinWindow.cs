@@ -134,6 +134,7 @@ namespace ShotMark.UI
         protected override void OnPointerPressed(PointerPressedEventArgs e)
         {
             base.OnPointerPressed(e);
+            _closeOnRelease = false; // the release of an earlier double click may never have come
             if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
             if (e.ClickCount == 2)
             {

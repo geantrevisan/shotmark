@@ -453,7 +453,10 @@ namespace ShotMark.Capture
         private void ContinueDrag(int fromX, int fromY)
         {
             if (!_dragging && (Math.Abs(_curX - _downX) > DragThreshold || Math.Abs(_curY - _downY) > DragThreshold))
+            {
                 _dragging = true;
+                UpdateDrag(); // Space may already be held: what it moves is this area, not the previous one
+            }
 
             int dx = _curX - fromX, dy = _curY - fromY;
             if (_spaceHeld && _dragging)

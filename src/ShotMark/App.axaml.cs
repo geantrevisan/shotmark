@@ -541,6 +541,7 @@ namespace ShotMark
         }
 
         private bool _editorHidden;
+        private WindowState _editorState;
 
         /// <summary>
         /// Takes the editor off the screen, so it does not cover what is going to be captured. Not while it has a
@@ -549,6 +550,7 @@ namespace ShotMark
         private bool HideEditor()
         {
             if (_editor == null || !_editor.IsVisible || _editor.WindowState == WindowState.Minimized || _editor.OwnedWindows.Count > 0) return false;
+            _editorState = _editor.WindowState;
             _editor.Hide();
             return _editorHidden = true;
         }
@@ -559,7 +561,14 @@ namespace ShotMark
             if (!_editorHidden || _capture != null || _recorder != null || _recordingStarting) return;
             _editorHidden = false;
             if (_exiting || _exitDone || _editor == null || _editor.IsVisible) return;
-            _editor.Show();
+            ShowHiddenEditor(_editor);
+        }
+
+        /// <summary>On X11 a window that was hidden is no longer maximised.</summary>
+        private void ShowHiddenEditor(Window editor)
+        {
+            editor.Show();
+            if (editor.WindowState != _editorState) editor.WindowState = _editorState;
         }
 
         /// <summary>
@@ -676,7 +685,7 @@ namespace ShotMark
                     return;
                 }
                 var r = ImageUtil.Clamp(new PixelRect(win.X - bounds.X, win.Y - bounds.Y, win.Width, win.Height), shot);
-                OnCaptured(ImageUtil.Crop(shot, r));
+                OnCaptured(ImageUtil.Crop(shot, r), source: new PixelRect(r.X + bounds.X, r.Y + bounds.Y, r.Width, r.Height));
             }
             catch (Exception ex)
             {
@@ -1334,8 +1343,12 @@ namespace ShotMark
                 _editor.Closed += (_, _) => _editor = null;
             }
 
+            if (!_editor.IsVisible)
+            {
+                if (_editorHidden) ShowHiddenEditor(_editor);
+                else _editor.Show();
+            }
             _editorHidden = false;
-            if (!_editor.IsVisible) _editor.Show();
             if (_editor.WindowState == WindowState.Minimized) _editor.WindowState = WindowState.Normal;
             _editor.Activate();
             // Bring to front even when the capture was started from another app.
