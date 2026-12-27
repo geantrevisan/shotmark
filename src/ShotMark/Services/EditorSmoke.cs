@@ -70,6 +70,7 @@ namespace ShotMark.Services
                 await Saving(window, image, library, expect);
                 await LibraryList(window, library, expect);
                 Numbers(expect);
+                expect(await window.TryCloseAsync(), "Editor: não fechou com tudo salvo");
             }
             finally
             {
@@ -78,6 +79,13 @@ namespace ShotMark.Services
                 settings.LibraryFolder = oldFolder;
                 settings.CopyEditsToClipboard = oldSync;
             }
+        }
+
+        /// <summary>Waits for something that happens by itself, instead of a fixed time a busy machine may exceed.</summary>
+        private static async Task<bool> Until(Func<bool> done, int seconds = 15)
+        {
+            for (int i = 0; i < seconds * 20 && !done(); i++) await Task.Delay(50);
+            return done();
         }
 
         private static void Press(EditorWindow w, Key key, KeyModifiers mods = KeyModifiers.Control) =>
@@ -115,8 +123,7 @@ namespace ShotMark.Services
             Press(w, Key.S);
             expect(!Covered(clip), "Área de transferência: desfazer não chegou");
             Press(w, Key.Y);
-            await Task.Delay(1100);
-            expect(Covered(clip), "Área de transferência: a edição não chegou sozinha");
+            expect(await Until(() => Covered(clip)), "Área de transferência: a edição não chegou sozinha");
 
             await Capture(w, image);
             w.Surface.AddLayer(Cover());
@@ -130,6 +137,19 @@ namespace ShotMark.Services
             await Task.Delay(700);
             expect(!Covered(clip), "Área de transferência: o que o usuário copiou em outro programa foi substituído");
 
+            // Nothing of ours on the clipboard: the first edit is still copied, unless something was copied after opening.
+            clip.Token++;
+            clip.Image = null;
+            w.OpenDocument(new CaptureDocument(image));
+            w.Surface.AddLayer(Cover());
+            Press(w, Key.S);
+            expect(Covered(clip), "Área de transferência: a edição de uma captura antiga não foi copiada");
+            clip.Token++;
+            clip.Image = null;
+            Press(w, Key.Z);
+            Press(w, Key.S);
+            expect(clip.Image == null, "Área de transferência: a edição substituiu o que foi copiado depois de abrir");
+
             // A newer capture is on the clipboard already when the editor opens it.
             await Capture(w, image);
             w.Surface.AddLayer(Cover());
@@ -141,8 +161,7 @@ namespace ShotMark.Services
             w.Surface.AddLayer(Cover());
             Press(w, Key.S);
             clip.Busy = false;
-            await Task.Delay(900);
-            expect(Covered(clip), "Área de transferência: não tentou de novo depois de ocupada");
+            expect(await Until(() => Covered(clip)), "Área de transferência: não tentou de novo depois de ocupada");
 
             // Layers travel with the picture, until something else is copied.
             await ImageClipboard.SetAsync(image, "[]");
@@ -150,6 +169,8 @@ namespace ShotMark.Services
             clip.Token++;
             expect(ImageClipboard.Layers == null, "Camadas copiadas: continuaram depois de outra cópia");
         }
+
+        private static bool Unsaved(EditorWindow w) => (w.Title ?? "").Contains('•');
 
         private static async Task Saving(EditorWindow w, Bitmap image, string library, Action<bool, string> expect)
         {
@@ -166,20 +187,18 @@ namespace ShotMark.Services
             {
                 w.Surface.AddLayer(Cover("Importante"));
                 Press(w, Key.S);
-                await Task.Delay(300);
-                expect((w.Title ?? "").Contains('•'), "Salvar: a falha marcou a captura como salva");
+                expect(await Until(() => Unsaved(w) && !DocumentStore.IsPending(doc.FilePath!)), "Salvar: a falha marcou a captura como salva");
                 w.OpenDocument(new CaptureDocument(image));
-                await Task.Delay(300);
-                expect((w.Title ?? "").Contains('•'), "Salvar: a falha da captura nova passou despercebida");
+                expect(await Until(() => Unsaved(w)), "Salvar: a falha da captura nova passou despercebida");
             }
             finally
             {
                 File.Delete(library);
                 Directory.Move(aside, library);
             }
-            await Task.Delay(7000); // both are tried again by themselves
-            expect(!(w.Title ?? "").Contains('•'), "Salvar: a captura aberta não foi salva depois que a pasta voltou");
-            expect(DocumentStore.Load(doc.FilePath!).Annotations.Any(a => a.Name == "Importante"), "Salvar: as alterações da captura anterior foram perdidas");
+            // Both are tried again by themselves.
+            expect(await Until(() => !Unsaved(w)), "Salvar: a captura aberta não foi salva depois que a pasta voltou");
+            expect(await Until(() => DocumentStore.Load(doc.FilePath!).Annotations.Any(a => a.Name == "Importante")), "Salvar: as alterações da captura anterior foram perdidas");
         }
 
         private static async Task LibraryList(EditorWindow w, string library, Action<bool, string> expect)
@@ -210,6 +229,14 @@ namespace ShotMark.Services
             expect(LibraryItem.DateInName("Captura 2024-02-03 12.30.45") == new DateTime(2024, 2, 3, 12, 30, 45), "Biblioteca: data no nome");
             LibraryThumbnails.Read(one, out var preview, out var captured);
             expect(preview != null && captured is DateTime when && Math.Abs((DateTime.Now - when).TotalMinutes) < 5, "Biblioteca: miniatura e data do projeto");
+
+            // A capture chosen in the list stays chosen when saving moves it to the front.
+            var chosen = w.LibraryShown[200];
+            w.LibraryList.SelectedItem = chosen;
+            File.SetLastWriteTime(chosen.Path, DateTime.Now.AddMinutes(1));
+            w.RefreshLibraryPublic();
+            await w.LibraryRefresh;
+            expect(ReferenceEquals(w.LibraryShown[0], chosen) && ReferenceEquals(w.LibraryList.SelectedItem, chosen), "Biblioteca: salvar desfez a seleção");
 
             // One list turned into the other in place.
             LibraryItem Item(int n) => new LibraryItem(Path.Combine(library, n + ".smk"), start.AddDays(n));

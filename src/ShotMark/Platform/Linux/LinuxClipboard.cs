@@ -190,8 +190,8 @@ namespace ShotMark.Platform.Linux
                     // Wayland has no counter and hides the owner, so the content itself is the token.
                     var list = LinuxTools.Run(wlPaste, new[] { "--list-types" }, timeoutMs: 1500);
                     if (!list.Ok) return 0;
-                    if (!Encoding.UTF8.GetString(list.Output).Contains("image/png")) return 1;
-                    var data = LinuxTools.Run(wlPaste, new[] { "--no-newline", "--type", "image/png" }, timeoutMs: 3000);
+                    bool picture = Encoding.UTF8.GetString(list.Output).Contains("image/png");
+                    var data = LinuxTools.Run(wlPaste, picture ? new[] { "--no-newline", "--type", "image/png" } : new[] { "--no-newline" }, timeoutMs: 3000);
                     if (!data.Ok) return 0;
                     return BitConverter.ToInt64(System.Security.Cryptography.SHA256.HashData(data.Output), 0) | 2;
                 }

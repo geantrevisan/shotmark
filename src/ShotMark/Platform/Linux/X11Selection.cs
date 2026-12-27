@@ -33,6 +33,7 @@ namespace ShotMark.Platform.Linux
         private nint _ownerWindow;
         private Dictionary<nint, byte[]>? _offered;
         private long _offers;
+        private long _foreign;
         private Thread? _ownerThread;
         private volatile bool _stop;
 
@@ -80,11 +81,15 @@ namespace ShotMark.Platform.Linux
             lock (_ownerGate) return owner != 0 && owner == _ownerWindow && _offered != null;
         }
 
-        /// <summary>Changes when the clipboard changes hands: the owner's window, or the number of our own last offer.</summary>
+        /// <summary>
+        /// The number of our own last offer while it stands. A program may copy again with the same window, so for the
+        /// others every call gives a new number: nothing proves that the content is still the same.
+        /// </summary>
         public long Token()
         {
             nint owner = Owner();
-            lock (_ownerGate) return owner != 0 && owner == _ownerWindow && _offered != null ? (1L << 40) + _offers : (long)owner + 1;
+            if (owner == 0) return 1;
+            lock (_ownerGate) return owner == _ownerWindow && _offered != null ? (1L << 40) + _offers : -(++_foreign);
         }
 
         /// <summary>Names of the formats the clipboard owner offers.</summary>

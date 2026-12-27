@@ -231,6 +231,8 @@ namespace ShotMark.Editor
                         return;
                     }
                     doc = await Task.Run(() => DocumentStore.Load(path));
+                    // Its last save was still running and failed meanwhile: the edits are only in memory.
+                    doc = _unsaved.Find(d => SamePath(d.FilePath, path)) ?? doc;
                 }
                 else
                 {
@@ -1579,6 +1581,8 @@ namespace ShotMark.Editor
                     all.Add(item);
                 }
                 _libraryAll = all;
+                // Seen on disk: a file missing later was removed by the user and must not be written again.
+                if (_firstSavePending && _doc?.FilePath is string open && File.Exists(open)) _firstSavePending = false;
                 await ApplyLibraryFilterAsync();
             }
             catch (Exception ex)
@@ -1600,7 +1604,10 @@ namespace ShotMark.Editor
             if (generation != _searchGeneration || _closed) return; // the text or the library changed meanwhile
 
             if (!ReferenceEquals(LibraryList.ItemsSource, _libraryShown)) LibraryList.ItemsSource = _libraryShown;
+            var chosen = LibraryList.SelectedItems?.OfType<LibraryItem>().ToList() ?? new List<LibraryItem>();
+            bool focused = LibraryList.IsKeyboardFocusWithin;
             ReplaceItems(_libraryShown, items);
+            KeepLibrarySelection(chosen, focused);
 
             LibraryCount.Text = q.Length == 0
                 ? (all.Count == 1 ? "1 captura" : $"{Count(all.Count)} capturas")
@@ -1620,6 +1627,25 @@ namespace ShotMark.Editor
             _selectOpenInLibrary = false;
             LibraryList.SelectedItem = open;
             LibraryList.ScrollIntoView(open);
+        }
+
+        /// <summary>Moving a card (a save brings it to the front) counts as removing it for the list: choose it again.</summary>
+        private void KeepLibrarySelection(List<LibraryItem> chosen, bool focused)
+        {
+            if (LibraryList.SelectedItems is not { } selected) return;
+            var missing = chosen.Where(i => !selected.Contains(i)).ToHashSet();
+            if (missing.Count > 0)
+            {
+                missing.IntersectWith(_libraryShown);
+                foreach (var item in missing) selected.Add(item);
+            }
+            if (!focused || LibraryList.IsKeyboardFocusWithin) return;
+            // Its card is gone with the focus; the keys must keep acting on the captures.
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (FocusManager?.GetFocusedElement() is { } other && !ReferenceEquals(other, this)) return;
+                (LibraryList.ContainerFromIndex(LibraryList.SelectedIndex) ?? LibraryList).Focus();
+            }, DispatcherPriority.Loaded);
         }
 
         /// <summary>Turns one list into the other with few changes, so selection, focus and scroll position survive a reload.</summary>

@@ -23,6 +23,9 @@ namespace ShotMark.Services
         /// <summary>Number of the last copy asked for (0 = none yet).</summary>
         public static int Latest => _latest;
 
+        /// <summary>A picture is still on its way to the clipboard.</summary>
+        public static bool IsCopying => _running != 0;
+
         /// <summary>
         /// True while the clipboard still holds (or is about to receive) our picture and nothing else was copied
         /// after that request, by us or by another program. When a copy fails, the one before it is still there,

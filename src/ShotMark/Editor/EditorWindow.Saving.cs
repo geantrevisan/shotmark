@@ -43,6 +43,7 @@ namespace ShotMark.Editor
                 // The user may be about to paste in another program: what is on the clipboard must be right by now.
                 if (!_inlineHold) CloseInlineEditor(commit: true);
                 FlushClipboard();
+                _leftSinceOpened = true;
             };
             Closed += (_, _) =>
             {
@@ -96,7 +97,7 @@ namespace ShotMark.Editor
             int seconds = Math.Min(30, 3 << Math.Min(4, _saveFailures++));
             _autosave.Interval = TimeSpan.FromSeconds(seconds);
             _autosave.Start();
-            SetStatus($"Não foi possível salvar ({error.Message}). Nova tentativa em {seconds} s.");
+            SetStatus($"Não foi possível salvar: {Explain(error)} Nova tentativa em {seconds} s.");
         }
 
         /// <summary>
@@ -131,6 +132,7 @@ namespace ShotMark.Editor
             _retryTimer.Stop();
             foreach (var doc in _unsaved.ToList())
             {
+                if (!_unsaved.Contains(doc)) continue; // deleted, discarded or opened again while another one was written
                 try
                 {
                     await StartSave(doc);
@@ -174,7 +176,7 @@ namespace ShotMark.Editor
         {
             while (true)
             {
-                var choice = await SaveFailedDialog.ShowAsync(this, doc.DisplayName, error.Message);
+                var choice = await SaveFailedDialog.ShowAsync(this, doc.DisplayName, Explain(error));
                 bool open = ReferenceEquals(doc, _doc);
                 if (open ? !_dirty : !_unsaved.Contains(doc)) return true; // a retry got through meanwhile
                 string? path = null;
@@ -183,7 +185,15 @@ namespace ShotMark.Editor
                     case SaveFailedChoice.Later:
                         return false;
                     case SaveFailedChoice.Discard:
-                        if (open) _dirty = false; else _unsaved.Remove(doc);
+                        if (open)
+                        {
+                            _dirty = false;
+                            _saving = Task.CompletedTask; // or closing would ask about the failed save again
+                        }
+                        else
+                        {
+                            _unsaved.Remove(doc);
+                        }
                         return true;
                     case SaveFailedChoice.SaveAs:
                         path = await PickSavePathAsync(new[] { FileType("Projeto ShotMark (*.smk)", "smk") }, 0, doc.DisplayName,
@@ -193,8 +203,13 @@ namespace ShotMark.Editor
                 }
                 try
                 {
-                    if (open) _dirty = false;
-                    await StartSave(doc, path);
+                    var saving = StartSave(doc, path);
+                    if (open)
+                    {
+                        _dirty = false;
+                        _saving = saving;
+                    }
+                    await saving;
                     _unsaved.Remove(doc);
                     SetStatus($"Salvo em {doc.FilePath}");
                     RefreshLibrary();
@@ -254,8 +269,24 @@ namespace ShotMark.Editor
             return first;
         }
 
+        /// <summary>The usual reasons in Portuguese (.NET only gives them in English); the log keeps the original text.</summary>
+        internal static string Explain(Exception error)
+        {
+            int code = error.HResult & 0xFFFF; // Win32 code on Windows, errno elsewhere
+            bool windows = OperatingSystem.IsWindows();
+            switch (error)
+            {
+                case UnauthorizedAccessException: return "sem permissão para gravar na pasta da biblioteca.";
+                case DirectoryNotFoundException or DriveNotFoundException: return "a pasta da biblioteca não foi encontrada.";
+                case PathTooLongException: return "o caminho do arquivo é longo demais.";
+                case IOException when windows ? code is 32 or 33 : code is 11 or 16: return "o arquivo está aberto em outro programa.";
+                case IOException when windows ? code is 39 or 112 : code is 28 or 122: return "o disco está cheio.";
+                default: return error.Message.TrimEnd('.', ' ') + ".";
+            }
+        }
+
         private static Exception Reason(Task task) =>
-            task.Exception?.InnerException ?? new IOException("A gravação está demorando demais.");
+            task.Exception?.InnerException ?? new IOException("a gravação está demorando demais.");
 
         /// <summary>True when the window may close now; otherwise it stays open and the user is asked about each document.</summary>
         private bool ReadyToClose(WindowCloseReason reason)
@@ -331,6 +362,8 @@ namespace ShotMark.Editor
         private int _copiedRevision;    // the change the clipboard already shows
         private int _clipboardRequest;  // our copy that later edits may replace
         private (string Path, long Token)? _copiedFile;
+        private long _openedToken;      // what the clipboard said when the document was opened (0 = unknown, or our copy was on its way)
+        private bool _leftSinceOpened;  // another program may have copied something since then
 
         /// <summary>A document was just opened: nothing to update until it is edited.</summary>
         private void ResetClipboardSync()
@@ -339,6 +372,18 @@ namespace ShotMark.Editor
             _copiedRevision = ++_revision;
             _clipboardRequest = ImageClipboard.Latest;
             _copiedFile = null;
+            _openedToken = ImageClipboard.IsCopying ? 0 : PlatformServices.Current.ClipboardToken;
+            _leftSinceOpened = ImageClipboard.IsCopying; // then only that copy counts
+        }
+
+        /// <summary>
+        /// The first edit of a capture is copied even when nothing of ours is on the clipboard (a capture from the library,
+        /// or automatic copying turned off), unless something was copied after the capture was opened.
+        /// </summary>
+        private bool ClipboardUntouchedSinceOpened()
+        {
+            if (_clipboardRequest != ImageClipboard.Latest) return false;
+            return !_leftSinceOpened || (_openedToken != 0 && PlatformServices.Current.ClipboardToken == _openedToken);
         }
 
         private void QueueClipboardSync()
@@ -355,7 +400,7 @@ namespace ShotMark.Editor
         private bool ClipboardOutdated()
         {
             if (_doc == null || _copiedRevision == _revision || !AppSettings.Current.CopyEditsToClipboard) return false;
-            if (ImageClipboard.Holds(_clipboardRequest)) return true;
+            if (ImageClipboard.Holds(_clipboardRequest) || ClipboardUntouchedSinceOpened()) return true;
             RefreshCopiedFile();
             _copiedRevision = _revision;
             return false;
@@ -388,7 +433,7 @@ namespace ShotMark.Editor
             string? layers = ImageClipboard.Layers;
             bool ok = ImageClipboard.SetNow(edited, layers);
             _clipboardRequest = ImageClipboard.Latest;
-            if (ok) _copiedRevision = _revision;
+            if (ok) CopyLanded(_revision);
             else KeepCopying(edited, layers, _clipboardRequest); // on its own: the window may be closing
         }
 
@@ -410,8 +455,15 @@ namespace ShotMark.Editor
             var copying = ImageClipboard.SetAsync(image, layers);
             _clipboardRequest = ImageClipboard.Latest;
             if (!await copying) return false;
-            _copiedRevision = Math.Max(_copiedRevision, revision);
+            CopyLanded(revision);
             return true;
+        }
+
+        private void CopyLanded(int revision)
+        {
+            _copiedRevision = Math.Max(_copiedRevision, revision);
+            _openedToken = 0; // from now on only our own copy may be replaced
+            _leftSinceOpened = true;
         }
 
         /// <summary>"Copiar como arquivo" puts a path on the clipboard; as long as it is there, the file follows the edits.</summary>

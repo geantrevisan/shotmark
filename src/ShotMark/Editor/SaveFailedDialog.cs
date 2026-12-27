@@ -31,7 +31,7 @@ namespace ShotMark.Editor
         {
             var text = new TextBlock
             {
-                Text = $"As alterações de \"{name}\" ainda não foram salvas.\n\n{reason}\n\n" +
+                Text = $"As alterações de \"{name}\" ainda não foram salvas.\n\nMotivo: {reason}\n\n" +
                        "O arquivo pode estar aberto em outro programa (sincronização, antivírus) ou o disco pode estar cheio. " +
                        "A captura continua na memória do ShotMark.",
                 TextWrapping = TextWrapping.Wrap,
