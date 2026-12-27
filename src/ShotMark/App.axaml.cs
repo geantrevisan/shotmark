@@ -949,7 +949,7 @@ namespace ShotMark
                 var img = await ScrollCapture.RunAsync(area, cts.Token, new Progress<string>(t => shown.Text = t));
                 bar.Close();
                 bar = null;
-                if (img != null) OnCaptured(img);
+                if (img != null) OnCaptured(img.Image);
                 else Notify("Não foi possível fazer a captura com rolagem nesta área.", warning: true);
             }
             catch (Exception ex)
