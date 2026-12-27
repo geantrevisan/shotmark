@@ -59,7 +59,9 @@ jobs:
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
           & $iscc /DAppVersion=0.0.1 installer/ShotMark.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $p = Start-Process (Get-ChildItem dist/ShotMark-Setup-*.exe).FullName -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', '/LOG=setup.log' -PassThru -Wait
+          $p = Start-Process (Get-ChildItem dist/ShotMark-Setup-*.exe).FullName -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', '/LOG=setup.log' -PassThru
+          # Not -Wait: that would also wait for ShotMark, which the silent setup starts at the end.
+          if (-not $p.WaitForExit(180000)) { Get-Content setup.log -Tail 40; throw 'o instalador não terminou' }
           if ($p.ExitCode -ne 0) { Get-Content setup.log -Tail 40; exit $p.ExitCode }
           Get-Process ShotMark -ErrorAction SilentlyContinue | Stop-Process -Force
           $exe = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' | Where-Object DisplayName -like 'ShotMark*').InstallLocation + 'ShotMark.exe'
@@ -71,7 +73,7 @@ jobs:
         shell: pwsh
         run: |
           $dir = Split-Path $env:EXE
-          Start-Process "$dir\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES' -Wait; Start-Sleep 5
+          Start-Process "$dir\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES'; Start-Sleep 15
           if (Test-Path $env:EXE) { throw 'o desinstalador deixou o executável' }
           if (-not (Test-Path "$([Environment]::GetFolderPath('MyPictures'))\ShotMark")) { throw 'a desinstalação apagou as capturas do usuário' }
       - uses: actions/upload-artifact@v4
