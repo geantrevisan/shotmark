@@ -789,7 +789,9 @@ namespace ShotMark
                 catch (Exception ex)
                 {
                     Log.Error("Salvar na biblioteca", ex);
-                    if (doc.FilePath != null && !File.Exists(doc.FilePath)) doc.FilePath = null; // an edit saves it anew
+                    // An edit saves it anew, unless one is already being written.
+                    if (doc.FilePath != null && !DocumentStore.IsPending(doc.FilePath) && !File.Exists(doc.FilePath)) doc.FilePath = null;
+                    _editor?.SaveFailed(doc, ex); // the editor tries again and does not let the capture go
                     problem = "Não foi possível salvar na biblioteca: " + ex.Message;
                 }
 
@@ -1207,11 +1209,23 @@ namespace ShotMark
             }
         }
 
-        private void ExitApp()
+        private async void ExitApp()
         {
+            if (_exiting) return;
             _exiting = true;
+            try
+            {
+                if (_editor != null && !await _editor.TryCloseAsync())
+                {
+                    _exiting = false; // edits could not be saved and the user went back to them
+                    return;
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Error("Fechar o editor ao sair", ex);
+            }
             FinishRecordingBeforeExit();
-            _editor?.Close();
             _desktop?.Shutdown();
         }
 
@@ -1401,7 +1415,8 @@ namespace ShotMark
                     "ShotMark", MessageBoxButtons.Ok, MessageBoxIcon.Information);
                 return false;
             }
-            return true;
+            // The installer may end this process before the editor closes.
+            return _editor == null || await _editor.SaveAllAsync();
         }
     }
 }

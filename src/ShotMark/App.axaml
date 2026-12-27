@@ -202,6 +202,16 @@
             </Style>
         </ControlTheme>
 
+        <!-- Bold / italic: must show at a glance whether it is on -->
+        <ControlTheme x:Key="TextStyleToggle" TargetType="ToggleButton" BasedOn="{StaticResource LayerToggle}">
+            <Style Selector="^:checked">
+                <Setter Property="Foreground" Value="White"/>
+            </Style>
+            <Style Selector="^:checked /template/ Border#Bd">
+                <Setter Property="Background" Value="{StaticResource Accent}"/>
+            </Style>
+        </ControlTheme>
+
         <!-- ===== Slider ===== -->
         <ControlTheme x:Key="SliderFill" TargetType="RepeatButton">
             <Setter Property="Focusable" Value="False"/>

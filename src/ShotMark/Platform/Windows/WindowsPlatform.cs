@@ -373,6 +373,8 @@ namespace ShotMark.Platform.Windows
 
         public Bitmap? GetClipboardImage() => WindowsClipboard.GetImage();
 
+        public long ClipboardToken => NativeMethods.GetClipboardSequenceNumber();
+
         public bool SetClipboardFiles(IReadOnlyList<string> paths) => WindowsClipboard.SetFiles(paths);
 
         // ---- native window tweaks ----------------------------------------------------

@@ -32,6 +32,7 @@ namespace ShotMark.Platform.Linux
         private IntPtr _ownerDisplay;
         private nint _ownerWindow;
         private Dictionary<nint, byte[]>? _offered;
+        private long _offers;
         private Thread? _ownerThread;
         private volatile bool _stop;
 
@@ -77,6 +78,13 @@ namespace ShotMark.Platform.Linux
         public bool OwnedByUs(nint owner)
         {
             lock (_ownerGate) return owner != 0 && owner == _ownerWindow && _offered != null;
+        }
+
+        /// <summary>Changes when the clipboard changes hands: the owner's window, or the number of our own last offer.</summary>
+        public long Token()
+        {
+            nint owner = Owner();
+            lock (_ownerGate) return owner != 0 && owner == _ownerWindow && _offered != null ? (1L << 40) + _offers : (long)owner + 1;
         }
 
         /// <summary>Names of the formats the clipboard owner offers.</summary>
@@ -241,6 +249,7 @@ namespace ShotMark.Platform.Linux
 
                     nint clipboard = XInternAtom(_ownerDisplay, "CLIPBOARD", 0);
                     _offered = offered;
+                    _offers++;
                     XSetSelectionOwner(_ownerDisplay, clipboard, _ownerWindow, 0);
                     XSync(_ownerDisplay, 0);
                     if (XGetSelectionOwner(_ownerDisplay, clipboard) == _ownerWindow) return true;

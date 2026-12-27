@@ -52,6 +52,10 @@ namespace ShotMark.Core
         public bool ShowMagnifier { get; set; } = true;
         public bool SmartDetection { get; set; } = true;
         public bool ToolRailExpanded { get; set; } = true;
+        /// <summary>Show the tool names even when the window is too short for them (the rail then scrolls).</summary>
+        public bool ToolRailAlwaysExpanded { get; set; }
+        /// <summary>Strip of recent captures hidden; null = decided by the height of the window.</summary>
+        public bool? LibraryCollapsed { get; set; }
         public bool ShowActionBar { get; set; } = true;
         public bool IndexText { get; set; } = true;
         public int RecordFps { get; set; } = 20;

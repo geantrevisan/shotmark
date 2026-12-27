@@ -14,18 +14,41 @@
 
         <!-- ================= Header ================= -->
         <Border DockPanel.Dock="Top" Background="{StaticResource PanelBg}" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1" Padding="10,8">
-            <DockPanel LastChildFill="False">
-                <StackPanel Orientation="Horizontal" DockPanel.Dock="Left">
+            <DockPanel x:Name="HeaderBar" LastChildFill="False">
+                <!-- First in line for the room, so the settings button can never be cut off. -->
+                <StackPanel x:Name="HeaderRight" Orientation="Horizontal" DockPanel.Dock="Right">
+                    <Button Theme="{StaticResource FlatButton}" x:Name="OcrButton" Click="Ocr_Click" ToolTip.Tip="Extrair texto: reconhece o texto da captura e copia">
+                        <StackPanel Orientation="Horizontal">
+                            <ui:Icon Data="{x:Static ui:Icons.Ocr}" Size="17"/>
+                            <TextBlock x:Name="OcrLabel" Text="Extrair texto" Margin="8,0,0,0" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Button>
+                    <Border Theme="{StaticResource Divider}"/>
+                    <Button Theme="{StaticResource FlatButton}" Click="WhatsNew_Click" ToolTip.Tip="Novidades: o que mudou nesta versão">
+                        <StackPanel Orientation="Horizontal">
+                            <Grid>
+                                <ui:Icon Data="{x:Static ui:Icons.Sparkle}" Size="17"/>
+                                <Ellipse x:Name="NewsBadge" Width="8" Height="8" Fill="{StaticResource Danger}"
+                                         HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-2,-3,0" IsVisible="False"/>
+                            </Grid>
+                            <TextBlock x:Name="NewsLabel" Text="Novidades" Margin="8,0,0,0" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Button>
+                    <Button Theme="{StaticResource IconButton}" Click="Settings_Click" ToolTip.Tip="Configurações  (Ctrl+,)">
+                        <ui:Icon Data="{x:Static ui:Icons.Gear}"/>
+                    </Button>
+                </StackPanel>
+                <StackPanel x:Name="HeaderLeft" Orientation="Horizontal" DockPanel.Dock="Left">
                     <Button Theme="{StaticResource AccentButton}" Click="Capture_Click" Padding="14,7" ToolTip.Tip="Capturar região ou janela  (Print Screen)">
                         <StackPanel Orientation="Horizontal">
                             <ui:Icon Data="{x:Static ui:Icons.Capture}" Size="17" StrokeWidth="1.9"/>
-                            <TextBlock Text="Capturar" Margin="8,0,0,0" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="CaptureLabel" Text="Capturar" Margin="8,0,0,0" VerticalAlignment="Center"/>
                         </StackPanel>
                     </Button>
                     <Button Theme="{StaticResource FlatButton}" Click="CaptureFull_Click" ToolTip.Tip="Capturar todas as telas  (Ctrl+Shift+F)">
                         <StackPanel Orientation="Horizontal">
                             <ui:Icon Data="{x:Static ui:Icons.FullScreen}" Size="17"/>
-                            <TextBlock Text="Tela inteira" Margin="8,0,0,0" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="FullScreenLabel" Text="Tela inteira" Margin="8,0,0,0" VerticalAlignment="Center"/>
                         </StackPanel>
                     </Button>
                     <Button x:Name="CaptureMoreButton" Theme="{StaticResource IconButton}" Click="CaptureMore_Click" ToolTip.Tip="Mais modos de captura">
@@ -50,13 +73,13 @@
                     <Button Theme="{StaticResource IconButton}" Click="Open_Click" ToolTip.Tip="Abrir projeto ou imagem  (Ctrl+O)">
                         <ui:Icon Data="{x:Static ui:Icons.Open}"/>
                     </Button>
-                    <Button Theme="{StaticResource IconButton}" Click="Save_Click" ToolTip.Tip="Salvar na biblioteca  (Ctrl+S)">
+                    <Button x:Name="SaveButton" Theme="{StaticResource IconButton}" Click="Save_Click" ToolTip.Tip="Salvar na biblioteca  (Ctrl+S)">
                         <ui:Icon Data="{x:Static ui:Icons.Save}"/>
                     </Button>
-                    <Button Theme="{StaticResource IconButton}" Click="Export_Click" ToolTip.Tip="Exportar PNG / JPG / BMP / GIF / TIFF  (Ctrl+E)">
+                    <Button x:Name="ExportButton" Theme="{StaticResource IconButton}" Click="Export_Click" ToolTip.Tip="Exportar PNG / JPG / BMP / GIF / TIFF  (Ctrl+E)">
                         <ui:Icon Data="{x:Static ui:Icons.Export}"/>
                     </Button>
-                    <Button Theme="{StaticResource IconButton}" Click="Copy_Click" ToolTip.Tip="Copiar imagem com anotações  (Ctrl+C)">
+                    <Button x:Name="CopyButton" Theme="{StaticResource IconButton}" Click="Copy_Click" ToolTip.Tip="Copiar imagem com anotações  (Ctrl+C)">
                         <ui:Icon Data="{x:Static ui:Icons.Copy}"/>
                     </Button>
 
@@ -71,10 +94,10 @@
 
                     <Border Theme="{StaticResource Divider}"/>
 
-                    <Button x:Name="ImageMenuButton" Theme="{StaticResource FlatButton}" Click="ImageMenu_Click" ToolTip.Tip="Girar, espelhar, redimensionar, borda e sombra">
+                    <Button x:Name="ImageMenuButton" Theme="{StaticResource FlatButton}" Click="ImageMenu_Click" ToolTip.Tip="Imagem: girar, espelhar, redimensionar, borda e sombra">
                         <StackPanel Orientation="Horizontal">
                             <ui:Icon Data="{x:Static ui:Icons.Image}" Size="17"/>
-                            <TextBlock Text="Imagem" Margin="8,0,4,0" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="ImageLabel" Text="Imagem" Margin="8,0,4,0" VerticalAlignment="Center"/>
                             <ui:Icon Data="{x:Static ui:Icons.Down}" Size="12"/>
                         </StackPanel>
                         <Button.ContextMenu>
@@ -94,17 +117,17 @@
                             </ContextMenu>
                         </Button.ContextMenu>
                     </Button>
-                    <Button Theme="{StaticResource IconButton}" Click="Pin_Click" ToolTip.Tip="Fixar na tela (fica por cima de tudo)  (Ctrl+T)">
+                    <Button x:Name="PinButton" Theme="{StaticResource IconButton}" Click="Pin_Click" ToolTip.Tip="Fixar na tela (fica por cima de tudo)  (Ctrl+T)">
                         <ui:Icon Data="{x:Static ui:Icons.Pin}"/>
                     </Button>
-                    <Button Theme="{StaticResource IconButton}" Click="Print_Click" ToolTip.Tip="Imprimir  (Ctrl+P)">
+                    <Button x:Name="PrintButton" Theme="{StaticResource IconButton}" Click="Print_Click" ToolTip.Tip="Imprimir  (Ctrl+P)">
                         <ui:Icon Data="{x:Static ui:Icons.Print}"/>
                     </Button>
                     <Button x:Name="DragOutButton" Theme="{StaticResource IconButton}" Cursor="SizeAll"
                             ToolTip.Tip="Arraste daqui para soltar a imagem em outro programa (e-mail, chat, documento)">
                         <ui:Icon Data="{x:Static ui:Icons.Drag}"/>
                     </Button>
-                    <Button Theme="{StaticResource IconButton}" Click="MoreMenu_Click" ToolTip.Tip="Mais opções">
+                    <Button x:Name="MoreButton" Theme="{StaticResource IconButton}" Click="MoreMenu_Click" ToolTip.Tip="Mais opções">
                         <ui:Icon Data="{x:Static ui:Icons.More}" StrokeWidth="3"/>
                         <Button.ContextMenu>
                             <ContextMenu>
@@ -117,37 +140,15 @@
                         </Button.ContextMenu>
                     </Button>
                 </StackPanel>
-
-                <StackPanel Orientation="Horizontal" DockPanel.Dock="Right">
-                    <Button Theme="{StaticResource FlatButton}" Click="Ocr_Click" ToolTip.Tip="Reconhecer o texto da captura e copiar">
-                        <StackPanel Orientation="Horizontal">
-                            <ui:Icon Data="{x:Static ui:Icons.Ocr}" Size="17"/>
-                            <TextBlock Text="Extrair texto" Margin="8,0,0,0" VerticalAlignment="Center"/>
-                        </StackPanel>
-                    </Button>
-                    <Border Theme="{StaticResource Divider}"/>
-                    <Button Theme="{StaticResource FlatButton}" Click="WhatsNew_Click" ToolTip.Tip="O que mudou nesta versão">
-                        <StackPanel Orientation="Horizontal">
-                            <Grid>
-                                <ui:Icon Data="{x:Static ui:Icons.Sparkle}" Size="17"/>
-                                <Ellipse x:Name="NewsBadge" Width="8" Height="8" Fill="{StaticResource Danger}"
-                                         HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-2,-3,0" IsVisible="False"/>
-                            </Grid>
-                            <TextBlock Text="Novidades" Margin="8,0,0,0" VerticalAlignment="Center"/>
-                        </StackPanel>
-                    </Button>
-                    <Button Theme="{StaticResource IconButton}" Click="Settings_Click" ToolTip.Tip="Configurações  (Ctrl+,)">
-                        <ui:Icon Data="{x:Static ui:Icons.Gear}"/>
-                    </Button>
-                </StackPanel>
             </DockPanel>
         </Border>
 
         <!-- ================= Context bar (tool properties) ================= -->
-        <Border DockPanel.Dock="Top" Background="{StaticResource PanelBg}" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1" Padding="6,5" Height="44">
+        <Border x:Name="ContextBar" DockPanel.Dock="Top" Background="{StaticResource PanelBg}" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1" Padding="6,5" MinHeight="44">
             <DockPanel LastChildFill="True">
-                <StackPanel Orientation="Horizontal" DockPanel.Dock="Left">
-                    <TextBlock Theme="{StaticResource Label}" Text="Cor" Margin="10,0,10,0"/>
+                <ScrollViewer x:Name="ContextScroller" DockPanel.Dock="Left" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" Focusable="False">
+                <StackPanel Orientation="Horizontal" Height="33">
+                    <TextBlock x:Name="ColorLabel" Theme="{StaticResource Label}" Text="Cor" Margin="10,0,10,0"/>
                     <StackPanel x:Name="PalettePanel" Orientation="Horizontal" VerticalAlignment="Center"/>
 
                     <Border Theme="{StaticResource Divider}" Margin="14,6,4,6"/>
@@ -172,11 +173,11 @@
                                 <ContextMenu x:Name="FontMenu"/>
                             </Button.ContextMenu>
                         </Button>
-                        <ToggleButton x:Name="BoldToggle" Theme="{StaticResource LayerToggle}" Margin="4,0,0,0" ToolTip.Tip="Negrito" Click="Bold_Click" IsChecked="True"
+                        <ToggleButton x:Name="BoldToggle" Theme="{StaticResource TextStyleToggle}" Margin="4,0,0,0" ToolTip.Tip="Negrito" Click="Bold_Click" IsChecked="True"
                                       VerticalAlignment="Center">
                             <TextBlock Text="B" FontWeight="Bold" FontSize="14"/>
                         </ToggleButton>
-                        <ToggleButton x:Name="ItalicToggle" Theme="{StaticResource LayerToggle}" Margin="2,0,0,0" ToolTip.Tip="Itálico" Click="Italic_Click"
+                        <ToggleButton x:Name="ItalicToggle" Theme="{StaticResource TextStyleToggle}" Margin="2,0,0,0" ToolTip.Tip="Itálico" Click="Italic_Click"
                                       VerticalAlignment="Center">
                             <TextBlock x:Name="ItalicGlyph" Text="I" FontStyle="Italic" FontSize="14"/>
                         </ToggleButton>
@@ -211,6 +212,7 @@
                             VerticalAlignment="Center" ValueChanged="Opacity_Changed"/>
                     <TextBlock x:Name="OpacityText" Text="100%" Width="38" Margin="8,0,0,0" VerticalAlignment="Center" Foreground="{StaticResource FgMuted}"/>
                 </StackPanel>
+                </ScrollViewer>
                 <TextBlock x:Name="ToolHint" Foreground="{StaticResource FgFaint}" FontSize="12" VerticalAlignment="Center"
                            TextTrimming="CharacterEllipsis" Margin="18,0,10,0"/>
             </DockPanel>
@@ -231,7 +233,7 @@
                     <Button Theme="{StaticResource SmallIconButton}" Click="ZoomFit_Click" ToolTip.Tip="Ajustar à janela  (Ctrl+0)">
                         <ui:Icon Data="{x:Static ui:Icons.Fit}" Size="15"/>
                     </Button>
-                    <Button Theme="{StaticResource FlatButton}" Padding="7,3" FontSize="12" Content="1:1" Click="Zoom100_Click" ToolTip.Tip="Tamanho real  (Ctrl+1)"
+                    <Button Theme="{StaticResource FlatButton}" Padding="7,3" FontSize="12" Content="1:1" Click="Zoom100_Click" ToolTip.Tip="Tamanho real: um ponto da imagem por ponto da tela  (Ctrl+1)"
                             VerticalAlignment="Center"/>
                 </StackPanel>
                 <TextBlock x:Name="StatusText" Foreground="{StaticResource FgMuted}" FontSize="12" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
@@ -239,7 +241,7 @@
         </Border>
 
         <!-- ================= Recent captures ================= -->
-        <Border DockPanel.Dock="Bottom" Height="140" Background="{StaticResource PanelBg}" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0">
+        <Border DockPanel.Dock="Bottom" Background="{StaticResource PanelBg}" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0">
             <DockPanel>
                 <DockPanel DockPanel.Dock="Top" Margin="14,7,10,2">
                     <Button x:Name="OpenFolderButton" DockPanel.Dock="Right" Theme="{StaticResource FlatButton}" Padding="8,3" FontSize="12" Click="OpenFolder_Click"
@@ -252,14 +254,22 @@
                     <Grid DockPanel.Dock="Right" Width="230" Margin="0,0,8,0">
                         <TextBox x:Name="LibrarySearch" Padding="28,3,8,3" FontSize="12" TextChanged="LibrarySearch_TextChanged"
                                  VerticalContentAlignment="Center"
-                                 ToolTip.Tip="Busca pelo nome, data ou texto dentro das capturas (OCR)"/>
+                                 KeyDown="LibrarySearch_KeyDown"
+                                 ToolTip.Tip="Busca em toda a biblioteca pelo nome, data ou texto dentro das capturas (OCR)"/>
                         <ui:Icon Data="{x:Static ui:Icons.Search}" Size="13" Foreground="{StaticResource FgMuted}" HorizontalAlignment="Left" VerticalAlignment="Center"
                                  Margin="9,0,0,0" IsHitTestVisible="False"/>
                         <TextBlock x:Name="LibrarySearchHint" Text="Buscar capturas…" Foreground="{StaticResource FgFaint}" FontSize="12"
                                    VerticalAlignment="Center" Margin="29,0,0,0" IsHitTestVisible="False"/>
                     </Grid>
-                    <TextBlock Theme="{StaticResource SectionTitle}" Text="RECENTES"/>
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Theme="{StaticResource SectionTitle}" Text="RECENTES"/>
+                        <TextBlock x:Name="LibraryCount" Foreground="{StaticResource FgMuted}" FontSize="11" VerticalAlignment="Center" Margin="10,0,0,0"/>
+                        <Button x:Name="LibraryToggle" Theme="{StaticResource SmallIconButton}" Margin="6,0,0,0" Click="LibraryToggle_Click">
+                            <ui:Icon x:Name="LibraryToggleIcon" Data="{x:Static ui:Icons.Down}" Size="14"/>
+                        </Button>
+                    </StackPanel>
                 </DockPanel>
+                <Grid x:Name="LibraryBody" Height="104">
                 <ListBox x:Name="LibraryList" SelectionMode="Multiple" Background="Transparent" BorderThickness="0" Padding="0" Margin="8,0,8,4"
                          ItemContainerTheme="{StaticResource CardItem}"
                          ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.VerticalScrollBarVisibility="Disabled"
@@ -271,7 +281,7 @@
                     </ListBox.ItemsPanel>
                     <ListBox.ItemTemplate>
                         <DataTemplate>
-                            <StackPanel Width="112" ToolTip.Tip="{Binding Path}" Background="Transparent">
+                            <StackPanel Width="112" ToolTip.Tip="{Binding Details}" Background="Transparent">
                                 <Border Height="62" Background="#14FFFFFF" CornerRadius="5" ClipToBounds="True">
                                     <Image Source="{Binding Thumbnail}" Stretch="Uniform"/>
                                 </Border>
@@ -288,17 +298,25 @@
                         </ContextMenu>
                     </ListBox.ContextMenu>
                 </ListBox>
+                <StackPanel x:Name="LibraryEmpty" HorizontalAlignment="Center" VerticalAlignment="Center" IsVisible="False" Spacing="6">
+                    <TextBlock x:Name="LibraryEmptyText" Foreground="{StaticResource FgMuted}" FontSize="12" TextAlignment="Center" TextWrapping="Wrap" MaxWidth="620"/>
+                    <Button x:Name="LibraryClearSearch" Theme="{StaticResource FlatButton}" Padding="10,4" FontSize="12" HorizontalAlignment="Center"
+                            Content="Limpar busca" Click="LibraryClearSearch_Click"/>
+                </StackPanel>
+                </Grid>
             </DockPanel>
         </Border>
 
         <!-- ================= Tool rail ================= -->
         <Border DockPanel.Dock="Left" Background="{StaticResource PanelBg}" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,1,0" Padding="7,8,7,8">
-            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-            <StackPanel x:Name="ToolPanel">
-                <Button x:Name="RailToggle" Theme="{StaticResource IconButton}" Click="RailToggle_Click" HorizontalAlignment="Left"
-                        Width="38" Height="32" Margin="0,0,0,6" ToolTip.Tip="Recolher / expandir o menu de ferramentas">
-                    <ui:Icon x:Name="RailToggleIcon" Data="{x:Static ui:Icons.CollapseLeft}"/>
-                </Button>
+            <ScrollViewer x:Name="RailScroller" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <WrapPanel x:Name="ToolPanel" VerticalAlignment="Top">
+                <Panel x:Name="RailToggleHost" Height="35">
+                    <Button x:Name="RailToggle" Theme="{StaticResource IconButton}" Click="RailToggle_Click" HorizontalAlignment="Left" VerticalAlignment="Top"
+                            Width="38" Height="32" Margin="0" ToolTip.Tip="Recolher / expandir o menu de ferramentas">
+                        <ui:Icon x:Name="RailToggleIcon" Data="{x:Static ui:Icons.CollapseLeft}"/>
+                    </Button>
+                </Panel>
                 <RadioButton Theme="{StaticResource ToolButton}" Tag="Select" ToolTip.Tip="Selecionar e mover  (V)">
                     <ui:Icon Data="{x:Static ui:Icons.Select}"/>
                 </RadioButton>
@@ -350,12 +368,12 @@
                 <RadioButton Theme="{StaticResource ToolButton}" Tag="Crop" ToolTip.Tip="Recortar  (X)">
                     <ui:Icon Data="{x:Static ui:Icons.Crop}"/>
                 </RadioButton>
-            </StackPanel>
+            </WrapPanel>
             </ScrollViewer>
         </Border>
 
         <!-- ================= Layers panel ================= -->
-        <Border DockPanel.Dock="Right" Width="272" Background="{StaticResource PanelBg}" BorderBrush="{StaticResource LineBrush}" BorderThickness="1,0,0,0">
+        <Border x:Name="LayersPanel" DockPanel.Dock="Right" Width="272" Background="{StaticResource PanelBg}" BorderBrush="{StaticResource LineBrush}" BorderThickness="1,0,0,0">
             <DockPanel>
                 <!-- header -->
                 <DockPanel DockPanel.Dock="Top" Margin="14,12,10,8">
@@ -374,10 +392,10 @@
                 <!-- footer actions -->
                 <Border DockPanel.Dock="Bottom" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0" Padding="8,6">
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
-                        <Button x:Name="LayerUpButton" Theme="{StaticResource IconButton}" Click="LayerUp_Click" ToolTip.Tip="Trazer para frente  (Ctrl+])">
+                        <Button x:Name="LayerUpButton" Theme="{StaticResource IconButton}" Click="LayerUp_Click" ToolTip.Tip="Trazer para frente  (Ctrl+] ou Ctrl+Page Up)">
                             <ui:Icon Data="{x:Static ui:Icons.Up}" Size="17"/>
                         </Button>
-                        <Button x:Name="LayerDownButton" Theme="{StaticResource IconButton}" Click="LayerDown_Click" ToolTip.Tip="Enviar para trás  (Ctrl+[)">
+                        <Button x:Name="LayerDownButton" Theme="{StaticResource IconButton}" Click="LayerDown_Click" ToolTip.Tip="Enviar para trás  (Ctrl+[ ou Ctrl+Page Down)">
                             <ui:Icon Data="{x:Static ui:Icons.Down}" Size="17"/>
                         </Button>
                         <Button x:Name="LayerDuplicateButton" Theme="{StaticResource IconButton}" Click="LayerDuplicate_Click" ToolTip.Tip="Duplicar camada  (Ctrl+D)">
@@ -433,8 +451,8 @@
                                 <MenuItem Header="Renomear" InputGesture="F2" Click="LayerRename_Click"/>
                                 <MenuItem Header="Duplicar" InputGesture="Ctrl+D" Click="LayerDuplicate_Click"/>
                                 <Separator/>
-                                <MenuItem Header="Trazer para frente" InputGesture="Ctrl+OemCloseBrackets" Click="LayerUp_Click"/>
-                                <MenuItem Header="Enviar para trás" InputGesture="Ctrl+OemOpenBrackets" Click="LayerDown_Click"/>
+                                <MenuItem Header="Trazer para frente" InputGesture="Ctrl+PageUp" Click="LayerUp_Click"/>
+                                <MenuItem Header="Enviar para trás" InputGesture="Ctrl+PageDown" Click="LayerDown_Click"/>
                                 <Separator/>
                                 <MenuItem Header="Excluir" InputGesture="Delete" Click="LayerDelete_Click"/>
                             </ContextMenu>
@@ -449,7 +467,8 @@
 
         <!-- ================= Canvas ================= -->
         <Grid Background="{StaticResource CanvasBg}">
-            <ScrollViewer x:Name="Scroller" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" Focusable="False">
+            <ScrollViewer x:Name="Scroller" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" Focusable="False"
+                          BringIntoViewOnFocusChange="False">
                 <!-- The zoom is a layout transform: the scroll extent follows the zoomed size. -->
                 <LayoutTransformControl x:Name="ZoomHost" Margin="36" HorizontalAlignment="Center" VerticalAlignment="Center">
                     <Grid x:Name="CanvasHost">
@@ -463,6 +482,9 @@
                     </Grid>
                 </LayoutTransformControl>
             </ScrollViewer>
+
+            <!-- Catches the mouse while the view is being moved (Space or the middle button). -->
+            <Border x:Name="PanOverlay" Background="Transparent" Cursor="Hand" IsVisible="False"/>
 
             <StackPanel x:Name="EmptyHint" HorizontalAlignment="Center" VerticalAlignment="Center">
                 <Border Width="72" Height="72" CornerRadius="20" Background="{StaticResource AccentSoft}" HorizontalAlignment="Center">

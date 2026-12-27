@@ -24,6 +24,7 @@ namespace ShotMark.Editor
         {
             ToHsv(initial, out double hue, out double sat, out double val);
             bool syncing = false;
+            bool valid = true; // the hex field holds a colour
 
             var square = new SvSquare { Width = 240, Height = 170, Hue = hue, Saturation = sat, Value = val };
             var strip = new HueStrip { Width = 240, Height = 16, Hue = hue, Margin = new Thickness(0, 10, 0, 0) };
@@ -31,6 +32,12 @@ namespace ShotMark.Editor
             var hex = new TextBox { Width = 96, MaxLength = 7, Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
 
             Color Current() => FromHsv(square.Hue, square.Saturation, square.Value);
+            void SetValid(bool ok)
+            {
+                valid = ok;
+                if (ok) hex.ClearValue(TextBox.ForegroundProperty);
+                else hex.Foreground = Res.Brush("Danger");
+            }
             void Show(bool updateHex)
             {
                 var c = Current();
@@ -40,6 +47,7 @@ namespace ShotMark.Editor
                     syncing = true;
                     hex.Text = $"#{c.R:X2}{c.G:X2}{c.B:X2}";
                     syncing = false;
+                    SetValid(true);
                 }
             }
 
@@ -54,7 +62,9 @@ namespace ShotMark.Editor
             {
                 if (syncing) return;
                 string t = (hex.Text ?? "").Trim().TrimStart('#');
-                if (t.Length != 6 || !uint.TryParse(t, System.Globalization.NumberStyles.HexNumber, null, out uint v)) return;
+                bool ok = uint.TryParse(t, System.Globalization.NumberStyles.HexNumber, null, out uint v) && t.Length == 6;
+                SetValid(ok);
+                if (!ok) return;
                 ToHsv(Color.FromRgb((byte)(v >> 16), (byte)(v >> 8), (byte)v), out double h, out double s, out double b);
                 square.Hue = h; square.Saturation = s; square.Value = b;
                 strip.Hue = h;
@@ -99,13 +109,25 @@ namespace ShotMark.Editor
 
             Color? result = null;
             var done = new TaskCompletionSource<Color?>();
-            ok.Click += (_, _) => { result = Current(); win.Close(); };
+            void Accept()
+            {
+                if (!valid)
+                {
+                    // Closing now would hand back a colour other than the one typed.
+                    hex.Focus();
+                    hex.SelectAll();
+                    return;
+                }
+                result = Current();
+                win.Close();
+            }
+            ok.Click += (_, _) => Accept();
             cancel.Click += (_, _) => win.Close();
             // Tunnelling: a focused text box would otherwise use the first Esc to drop its selection.
             win.AddHandler(InputElement.KeyDownEvent, (_, e) =>
             {
                 if (e.Key == Key.Escape) { win.Close(); e.Handled = true; }
-                else if (e.Key == Key.Enter) { result = Current(); win.Close(); e.Handled = true; }
+                else if (e.Key == Key.Enter && !cancel.IsFocused) { Accept(); e.Handled = true; }
             }, RoutingStrategies.Tunnel);
             win.Opened += (_, _) =>
             {
