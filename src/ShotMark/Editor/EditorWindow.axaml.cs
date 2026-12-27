@@ -44,9 +44,10 @@ namespace ShotMark.Editor
             [EditorTool.Text] = "Clique onde o texto deve começar.",
             [EditorTool.Callout] = "Clique para inserir um balão de texto.",
             [EditorTool.Step] = "Clique para inserir o próximo número.",
-            [EditorTool.Pixelate] = "Arraste sobre dados sensíveis para ocultá-los. A espessura controla o tamanho dos blocos.",
-            [EditorTool.Crop] = "Arraste a área que deve permanecer.",
-            [EditorTool.Blur] = "Arraste sobre a área para desfocar. A espessura controla a intensidade.",
+            [EditorTool.Redact] = "Arraste sobre dados sensíveis: a tarja cobre tudo com uma cor sólida e é a forma mais segura de ocultar.",
+            [EditorTool.Pixelate] = "Arraste para cobrir a área com um mosaico (não usa os dados escondidos). A espessura controla os blocos.",
+            [EditorTool.Crop] = "Arraste a área que deve permanecer, ajuste pelas alças e aperte Enter para aplicar ou Esc para cancelar.",
+            [EditorTool.Blur] = "Só efeito visual: não protege dados, use Tarja (O) ou Pixelizar (B). A espessura controla a intensidade.",
             [EditorTool.Spotlight] = "Arraste a área de destaque: o resto da imagem fica escurecido.",
             [EditorTool.Stamp] = "Escolha o carimbo e clique na imagem. Arraste a alça para mudar o tamanho.",
             [EditorTool.Magnify] = "Arraste sobre um detalhe para ampliá-lo dentro de uma lupa.",
@@ -113,7 +114,20 @@ namespace ShotMark.Editor
 
             Surface.TextEditRequested += Surface_TextEditRequested;
             BuildFontMenu();
-            Surface.BeforeChange += (_, _) => _history.Push(TakeSnapshot());
+            Surface.BeforeChange += (_, _) =>
+            {
+                _history.Push(TakeSnapshot());
+                _lastPropertyEditTarget = null; // a slider move after this is a step of its own
+            };
+            Surface.ChangeCancelled += (_, _) =>
+            {
+                _history.CancelPush();
+                UpdateUi();
+            };
+            Surface.StepEditRequested += (_, step) => EditStepNumber(step);
+            Surface.ToolRequested += (_, tool) => SelectTool(tool);
+            Surface.CropChanged += (_, _) => OnCropChanged();
+            Surface.LockedLayersSkipped += (_, _) => SetStatus("Camada travada: clique no cadeado, no painel Camadas, para poder alterá-la.");
             Surface.Changed += (_, _) => OnDocumentChanged();
             Surface.SelectionChanged += (_, _) => OnSelectionChanged();
             Surface.Tool = EditorTool.Arrow;
@@ -282,7 +296,7 @@ namespace ShotMark.Editor
         private EditorSnapshot TakeSnapshot()
         {
             if (_doc == null) throw new InvalidOperationException("Nenhum documento aberto.");
-            return new EditorSnapshot(_doc.Image, AnnotationSerializer.Serialize(_doc.Annotations));
+            return new EditorSnapshot(_doc.Image, _doc.Annotations);
         }
 
         private void Restore(EditorSnapshot s)
@@ -290,7 +304,7 @@ namespace ShotMark.Editor
             if (_doc == null) return;
             bool sizeChanged = s.Image.PixelSize != _doc.Image.PixelSize;
             _doc.Image = s.Image;
-            _doc.Annotations = AnnotationSerializer.Deserialize(s.AnnotationsJson);
+            _doc.Annotations = s.RestoreAnnotations();
             Surface.SetDocument(_doc);
             if (sizeChanged) Dispatcher.UIThread.Post(ZoomToFit, DispatcherPriority.Loaded);
             OnDocumentChanged();
@@ -503,7 +517,24 @@ namespace ShotMark.Editor
             DoubleHeadToggle.IsVisible = t == EditorTool.Arrow || selected is ArrowAnnotation;
             StampPanel.IsVisible = t == EditorTool.Stamp || selected is StampAnnotation;
             RestartStepsButton.IsVisible = t == EditorTool.Step;
+            CropPanel.IsVisible = t == EditorTool.Crop;
+            // Layers that cover something are always opaque.
+            bool opacity = selected != null ? !selected.AlwaysOpaque : !(t is EditorTool.Redact or EditorTool.Pixelate or EditorTool.Blur);
+            OpacityLabel.IsVisible = OpacitySlider.IsVisible = OpacityText.IsVisible = opacity;
         }
+
+        // ---- crop --------------------------------------------------------------------
+
+        private void OnCropChanged()
+        {
+            var r = Surface.PendingCrop;
+            CropApplyButton.IsEnabled = CropCancelButton.IsEnabled = r != null;
+            SetStatus(r == null ? "" : $"Recorte: {r.Value.Width} × {r.Value.Height} px. Enter aplica · Esc cancela.");
+        }
+
+        private void CropApply_Click(object? sender, RoutedEventArgs e) => Surface.ApplyPendingCrop();
+
+        private void CropCancel_Click(object? sender, RoutedEventArgs e) => Surface.CancelPendingCrop();
 
         // ---- text style, line style, stamps, steps ------------------------------------
 
@@ -583,6 +614,18 @@ namespace ShotMark.Editor
         {
             Surface.RestartNumbering();
             SetStatus("O próximo passo será o número 1.");
+        }
+
+        private async void EditStepNumber(StepAnnotation step)
+        {
+            var answer = await TextInputDialog.ShowAsync(this, "Número do passo", step.Number.ToString());
+            if (answer == null || _doc == null || !_doc.Annotations.Contains(step)) return;
+            if (!int.TryParse(answer.Trim(), out int number) || number < 0 || number > 9999)
+            {
+                SetStatus("Informe um número entre 0 e 9999.");
+                return;
+            }
+            if (number != step.Number) Surface.ChangeLayer(step, _ => step.Number = number);
         }
 
         // ---- in-place text editor ------------------------------------------------------
@@ -697,7 +740,7 @@ namespace ShotMark.Editor
             if (OpacityText == null || Surface == null) return;
             OpacityText.Text = $"{(int)e.NewValue}%";
             Surface.CurrentOpacity = e.NewValue / 100.0;
-            EditSelected(a => a.Opacity = e.NewValue / 100.0);
+            EditSelected(a => { if (!a.AlwaysOpaque) a.Opacity = e.NewValue / 100.0; }, orLastCreated: true);
         }
 
         // ---- capture menu, image menu, pin, print, settings --------------------------
@@ -944,6 +987,7 @@ namespace ShotMark.Editor
             ["Step"] = "Passos",
             ["Stamp"] = "Carimbos",
             ["Magnify"] = "Lupa",
+            ["Redact"] = "Tarja",
             ["Pixelate"] = "Pixelar",
             ["Blur"] = "Desfocar",
             ["Spotlight"] = "Holofote",
@@ -1032,25 +1076,25 @@ namespace ShotMark.Editor
         private void BlurAll_Click(object? sender, RoutedEventArgs e)
         {
             if (_doc == null) return;
-            Surface.AddLayer(new BlurAnnotation
-            {
-                X1 = 0, Y1 = 0, X2 = _doc.Image.PixelSize.Width, Y2 = _doc.Image.PixelSize.Height,
-                Strength = Math.Max(6, Surface.CurrentThickness * 2.5),
-                Name = "Desfoque (imagem inteira)",
-            }, atBottom: true);
-            SetStatus("Imagem desfocada. A intensidade segue a Espessura; a camada pode ser ocultada ou apagada.");
+            AddWholeImageLayer(new BlurAnnotation { Name = "Desfoque (imagem inteira)" });
+            SetStatus("Imagem desfocada (só efeito visual). Ajuste agora a intensidade pela Espessura; a camada fica travada no painel Camadas.");
         }
 
         private void PixelateAll_Click(object? sender, RoutedEventArgs e)
         {
             if (_doc == null) return;
-            Surface.AddLayer(new PixelateAnnotation
-            {
-                X1 = 0, Y1 = 0, X2 = _doc.Image.PixelSize.Width, Y2 = _doc.Image.PixelSize.Height,
-                BlockSize = Math.Max(8, Surface.CurrentThickness * 3),
-                Name = "Pixelado (imagem inteira)",
-            }, atBottom: true);
-            SetStatus("Imagem pixelada. A camada pode ser ocultada ou apagada no painel Camadas.");
+            AddWholeImageLayer(new PixelateAnnotation { Name = "Pixelado (imagem inteira)", Seed = PixelateAnnotation.NewSeed() });
+            SetStatus("Imagem coberta por um mosaico neutro. Ajuste agora os blocos pela Espessura; a camada fica travada no painel Camadas.");
+        }
+
+        /// <summary>Locked, or a drag that starts on the background would move it and uncover the edges.</summary>
+        private void AddWholeImageLayer(TwoPointAnnotation layer)
+        {
+            layer.X2 = _doc!.Image.PixelSize.Width;
+            layer.Y2 = _doc.Image.PixelSize.Height;
+            layer.ApplyThickness(Surface.CurrentThickness);
+            layer.Locked = true;
+            Surface.AddLayer(layer, atBottom: true);
         }
 
         private void Shadow_Click(object? sender, RoutedEventArgs e)
@@ -1100,8 +1144,13 @@ namespace ShotMark.Editor
                     return;
                 }
 
-                var items = Enumerable.Reverse(_doc.Annotations).Select(a => new LayerItem(a)).ToList();
-                LayersList.ItemsSource = items;
+                // Most edits (moving, resizing) do not change what the rows show; rebuilding hundreds of them is slow.
+                if (LayersList.ItemsSource is not List<LayerItem> items || items.Count != _doc.Annotations.Count
+                    || !items.Select(i => i.Model).Reverse().SequenceEqual(_doc.Annotations) || !items.All(i => i.IsCurrent(i.Model)))
+                {
+                    items = Enumerable.Reverse(_doc.Annotations).Select(a => new LayerItem(a)).ToList();
+                    LayersList.ItemsSource = items;
+                }
                 LayerCountText.Text = items.Count.ToString();
                 LayersEmptyText.IsVisible = items.Count == 0;
                 if (!ReferenceEquals(_backgroundThumbSource, _doc.Image))
@@ -1228,16 +1277,21 @@ namespace ShotMark.Editor
             Surface.ChangeLayer(a, x => x.Name = string.IsNullOrEmpty(name) || name == x.DefaultName ? null : name);
         }
 
-        /// <summary>Applies a toolbar change to the selected annotation (consecutive slider moves = one undo step).</summary>
-        private void EditSelected(Action<Annotation> change)
+        /// <summary>
+        /// Applies a toolbar change to the selected annotations (consecutive slider moves = one undo step).
+        /// With nothing selected, <paramref name="orLastCreated"/> lets it reach the one just drawn.
+        /// </summary>
+        private void EditSelected(Action<Annotation> change, bool orLastCreated = false)
         {
-            var sel = Surface.Selected;
-            if (sel == null || _suppressPropertyEdit) return;
+            if (_suppressPropertyEdit) return;
+            var targets = Surface.StyleTargets(orLastCreated);
+            if (targets.Count == 0) return;
+            var sel = targets[^1];
             bool sameGesture = ReferenceEquals(sel, _lastPropertyEditTarget) && (DateTime.Now - _lastPropertyEditTime).TotalMilliseconds < 800;
             if (!sameGesture) _history.Push(TakeSnapshot());
             _lastPropertyEditTarget = sel;
             _lastPropertyEditTime = DateTime.Now;
-            foreach (var a in Surface.SelectedItems.ToList()) change(a);
+            foreach (var a in targets) change(a);
             Surface.Refresh();
             OnDocumentChanged();
         }
@@ -1292,7 +1346,7 @@ namespace ShotMark.Editor
             ToolTip.SetTip(custom, "Outra cor…");
             custom.Click += async (_, _) =>
             {
-                var c = await ColorPickerDialog.ShowAsync(this, Surface.CurrentColor);
+                var c = await ColorPickerDialog.ShowAsync(this, Surface.Tool == EditorTool.Redact ? Surface.RedactColor : Surface.CurrentColor);
                 if (c is Color picked) PickColor(ColorUtil.ToHex(Color.FromArgb(255, picked.R, picked.G, picked.B)));
             };
             PalettePanel.Children.Add(custom);
@@ -1301,9 +1355,11 @@ namespace ShotMark.Editor
 
         private void PickColor(string hex)
         {
-            Surface.CurrentColor = ColorUtil.Parse(hex);
+            // "Tarja" keeps a colour of its own, so it starts black whatever the other tools use.
+            if (Surface.Tool == EditorTool.Redact && !_suppressPropertyEdit) Surface.RedactColor = ColorUtil.Parse(hex);
+            else Surface.CurrentColor = ColorUtil.Parse(hex);
             HighlightSwatch(hex);
-            EditSelected(a => a.ColorHex = hex);
+            EditSelected(a => a.ColorHex = hex, orLastCreated: true);
         }
 
         private void HighlightSwatch(string hex)
@@ -1360,6 +1416,7 @@ namespace ShotMark.Editor
             if (sender is RadioButton rb && rb.IsChecked == true && rb.Tag is string name && Enum.TryParse(name, out EditorTool tool))
             {
                 Surface.Tool = tool;
+                HighlightSwatch(ColorUtil.ToHex(tool == EditorTool.Redact ? Surface.RedactColor : Surface.CurrentColor));
                 ToolHint.Text = ToolHints.TryGetValue(tool, out var hint) ? hint : "";
                 UpdateUi();
             }
@@ -1376,12 +1433,7 @@ namespace ShotMark.Editor
             if (ThicknessText == null || Surface == null) return; // fired during InitializeComponent
             ThicknessText.Text = ((int)e.NewValue).ToString();
             Surface.CurrentThickness = e.NewValue;
-            EditSelected(a =>
-            {
-                a.Thickness = e.NewValue;
-                if (a is PixelateAnnotation px) px.BlockSize = Math.Max(6, e.NewValue * 3);
-                if (a is StepAnnotation st) st.Radius = 12 + e.NewValue * 1.5;
-            });
+            EditSelected(a => a.ApplyThickness(e.NewValue), orLastCreated: true);
         }
 
         private void Font_Changed(object? sender, RangeBaseValueChangedEventArgs e)
@@ -1701,6 +1753,20 @@ namespace ShotMark.Editor
                 return;
             }
 
+            if (e.Key == Key.Escape && Surface.CancelGesture())
+            {
+                e.Handled = true;
+                return;
+            }
+
+            if (Surface.Tool == EditorTool.Crop && (e.Key == Key.Escape || (e.Key == Key.Enter && Surface.PendingCrop != null)))
+            {
+                if (e.Key == Key.Escape) SelectTool(EditorTool.Select);
+                else Surface.ApplyPendingCrop();
+                e.Handled = true;
+                return;
+            }
+
             if (Surface.Selected != null)
             {
                 double step = shift ? 10 : 1;
@@ -1729,6 +1795,7 @@ namespace ShotMark.Editor
                 Key.T => EditorTool.Text,
                 Key.C => EditorTool.Callout,
                 Key.N => EditorTool.Step,
+                Key.O => EditorTool.Redact,
                 Key.B => EditorTool.Pixelate,
                 Key.U => EditorTool.Blur,
                 Key.S => EditorTool.Stamp,

@@ -12,9 +12,18 @@ namespace ShotMark.Editor
         public LayerItem(Annotation model)
         {
             Model = model;
+            _shown = Shown(model);
         }
 
         public Annotation Model { get; }
+
+        // What the row showed when it was built: rows never update themselves, they are rebuilt.
+        private readonly string _shown;
+
+        private static string Shown(Annotation a) => $"{a.DisplayName}|{a.ColorHex}|{a.Visible}|{a.Locked}|{(a as FreehandAnnotation)?.Highlighter}";
+
+        /// <summary>True when the row still describes this layer, so the list need not be rebuilt.</summary>
+        public bool IsCurrent(Annotation a) => ReferenceEquals(a, Model) && _shown == Shown(a);
 
         public string Name => Model.DisplayName;
 
@@ -24,12 +33,15 @@ namespace ShotMark.Editor
             LineAnnotation => Icons.Line,
             RectangleAnnotation => Icons.Rectangle,
             EllipseAnnotation => Icons.Ellipse,
+            RedactAnnotation => Icons.Redact,
             PixelateAnnotation => Icons.Pixelate,
             BlurAnnotation => Icons.Blur,
             SpotlightAnnotation => Icons.Spotlight,
             FreehandAnnotation f => f.Highlighter ? Icons.Highlighter : Icons.Pen,
             TextAnnotation t => t.Callout ? Icons.Callout : Icons.Text,
             StepAnnotation => Icons.Step,
+            StampAnnotation => Icons.Stamp,
+            MagnifyAnnotation => Icons.Magnify,
             _ => Icons.Layers,
         };
 

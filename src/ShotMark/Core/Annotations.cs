@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using Avalonia;
 using Avalonia.Media;
@@ -10,13 +12,53 @@ using Avalonia.Media.Immutable;
 
 namespace ShotMark.Core
 {
-    /// <summary>Information an annotation may need while rendering (e.g. the base image for pixelation).</summary>
+    /// <summary>
+    /// The base image and its visible layers, bottom to top. The canvas, the export and the previews all draw
+    /// through <see cref="DrawAll"/>, so effects that depend on other layers look the same everywhere.
+    /// </summary>
     public sealed class RenderContext
     {
-        public Bitmap? BaseImage { get; set; }
+        public RenderContext(Bitmap image, IEnumerable<Annotation> layers)
+        {
+            BaseImage = image;
+            Layers = layers.Where(a => a.Visible).ToList();
+            Spotlights = Layers.OfType<SpotlightAnnotation>().ToList();
+        }
+
+        public Bitmap BaseImage { get; }
+
+        public IReadOnlyList<Annotation> Layers { get; }
+
+        /// <summary>All visible spotlights: they share one dimming layer, drawn by the lowest of them.</summary>
+        public IReadOnlyList<SpotlightAnnotation> Spotlights { get; }
+
+        public Rect ImageRect => new Rect(0, 0, BaseImage.PixelSize.Width, BaseImage.PixelSize.Height);
+
+        /// <summary>Draws the base image and every visible layer.</summary>
+        public void DrawAll(DrawingContext dc)
+        {
+            dc.DrawImage(BaseImage, ImageRect);
+            foreach (var a in Layers) a.Draw(dc, this);
+        }
+
+        /// <summary>
+        /// What a lens shows: the image and the layers below it. Layers that hide or blur something are drawn even
+        /// when they sit above the lens, which could otherwise show enlarged what they cover. Other lenses are skipped.
+        /// </summary>
+        internal void DrawUnderLens(DrawingContext dc, MagnifyAnnotation lens)
+        {
+            dc.DrawImage(BaseImage, ImageRect);
+            bool below = true;
+            foreach (var a in Layers)
+            {
+                if (ReferenceEquals(a, lens)) below = false;
+                else if (!(a is MagnifyAnnotation) && (below || a is BlurAnnotation || a.GetCover() != null)) a.Draw(dc, this);
+            }
+        }
     }
 
     /// <summary>A serializable 2D point (Avalonia.Point does not round-trip cleanly through JSON).</summary>
+    [JsonConverter(typeof(PtConverter))]
     public sealed class Pt
     {
         public Pt() { }
@@ -24,6 +66,36 @@ namespace ShotMark.Core
         public double X { get; set; }
         public double Y { get; set; }
         public Point ToPoint() => new Point(X, Y);
+    }
+
+    /// <summary>
+    /// Same {"x", "y"} object as always, with 2 decimals: a long pen stroke is thousands of points, and moving it
+    /// turned each one into 30 digits in every undo step and in the file.
+    /// </summary>
+    public sealed class PtConverter : JsonConverter<Pt>
+    {
+        public override Pt Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+        {
+            if (reader.TokenType != JsonTokenType.StartObject) throw new JsonException();
+            var p = new Pt();
+            while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
+            {
+                bool x = reader.ValueTextEquals("x"), y = reader.ValueTextEquals("y");
+                reader.Read();
+                if (x) p.X = reader.GetDouble();
+                else if (y) p.Y = reader.GetDouble();
+                else reader.Skip();
+            }
+            return p;
+        }
+
+        public override void Write(Utf8JsonWriter writer, Pt value, JsonSerializerOptions options)
+        {
+            writer.WriteStartObject();
+            writer.WriteNumber("x", Math.Round(value.X, 2));
+            writer.WriteNumber("y", Math.Round(value.Y, 2));
+            writer.WriteEndObject();
+        }
     }
 
     [JsonPolymorphic(TypeDiscriminatorPropertyName = "type")]
@@ -39,6 +111,7 @@ namespace ShotMark.Core
     [JsonDerivedType(typeof(SpotlightAnnotation), "spotlight")]
     [JsonDerivedType(typeof(MagnifyAnnotation), "magnify")]
     [JsonDerivedType(typeof(StampAnnotation), "stamp")]
+    [JsonDerivedType(typeof(RedactAnnotation), "redact")]
     public abstract class Annotation
     {
         public string ColorHex { get; set; } = "#FFE53935";
@@ -79,12 +152,31 @@ namespace ShotMark.Core
                 : new ImmutablePen(ColorUtil.Brush(StrokeColor), thickness, null, cap, join);
         }
 
+        /// <summary>
+        /// Layers that must hide what is below ignore <see cref="Opacity"/> (whatever a file or a slider says):
+        /// a translucent mosaic leaves the data readable.
+        /// </summary>
+        [JsonIgnore] public virtual bool AlwaysOpaque => false;
+
+        /// <summary>The opacity the layer is drawn with.</summary>
+        protected virtual double DrawOpacity => AlwaysOpaque ? 1.0 : Math.Max(0.05, Math.Min(1, Opacity));
+
+        /// <summary>
+        /// The area this layer completely hides, or null. The effects never show, nor derive anything from,
+        /// the pixels of the image inside it.
+        /// </summary>
+        public virtual Rect? GetCover() => null;
+
+        /// <summary>Applies the toolbar's thickness, including the sizes that follow from it.</summary>
+        public virtual void ApplyThickness(double thickness) => Thickness = thickness;
+
         /// <summary>Renders the layer applying its opacity. Use this instead of calling Render directly.</summary>
         public void Draw(DrawingContext dc, RenderContext ctx)
         {
-            if (Opacity < 0.999)
+            double opacity = DrawOpacity;
+            if (opacity < 0.999)
             {
-                using (dc.PushOpacity(Math.Max(0.05, Opacity))) Render(dc, ctx);
+                using (dc.PushOpacity(opacity)) Render(dc, ctx);
             }
             else
             {
@@ -137,9 +229,6 @@ namespace ShotMark.Core
         /// <summary>Bilinear sampling, as WPF scales bitmaps by default.</summary>
         protected static readonly RenderOptions Smooth = new RenderOptions { BitmapInterpolationMode = BitmapInterpolationMode.LowQuality };
 
-        /// <summary>Nearest-neighbour sampling (hard pixel blocks).</summary>
-        protected static readonly RenderOptions Nearest = new RenderOptions { BitmapInterpolationMode = BitmapInterpolationMode.None };
-
         internal static double DistanceToSegment(Point p, Point a, Point b)
         {
             Vector ab = Geo.Diff(b, a);
@@ -151,21 +240,26 @@ namespace ShotMark.Core
         }
 
         /// <summary>
-        /// The pixels of the base image that <paramref name="area"/> covers (null when it lies outside the image
-        /// or is thinner than a pixel).
+        /// Every pixel of the base image that <paramref name="area"/> touches, even partly (null when it lies
+        /// outside the image).
         /// </summary>
         protected static PixelRect? CoveredPixels(Rect area, Bitmap img)
         {
-            int iw = img.PixelSize.Width, ih = img.PixelSize.Height;
-            var r = area.Intersect(new Rect(0, 0, iw, ih));
-            if (r.Width < 1 || r.Height < 1) return null;
+            var r = area.Intersect(new Rect(0, 0, img.PixelSize.Width, img.PixelSize.Height));
+            if (r.Width <= 0 || r.Height <= 0) return null;
+            var covered = ImageUtil.Clamp(Geo.ToPixelRect(r), img);
+            return covered.Width < 1 || covered.Height < 1 ? null : covered;
+        }
 
-            int x = (int)Math.Floor(r.X), y = (int)Math.Floor(r.Y);
-            int w = Math.Max(1, (int)Math.Ceiling(r.Width)), h = Math.Max(1, (int)Math.Ceiling(r.Height));
-            if (x + w > iw) w = iw - x;
-            if (y + h > ih) h = ih - y;
-            if (w < 1 || h < 1) return null;
-            return new PixelRect(x, y, w, h);
+        /// <summary>
+        /// Replaces a cached bitmap, freeing the old one now: these can be as large as the capture and a drag makes
+        /// one per move, too fast for the garbage collector (drawings already queued keep their own reference).
+        /// </summary>
+        private protected static void ReplaceCache(ref Bitmap? cache, Bitmap fresh)
+        {
+            var old = cache;
+            cache = fresh;
+            old?.Dispose();
         }
     }
 
@@ -404,6 +498,9 @@ namespace ShotMark.Core
             if (!Area.Inflate(pad).Contains(p)) return false;
             return !(Geo.Deflate(Area, pad) is Rect inner) || !inner.Contains(p);
         }
+
+        // People hide things under a filled box too.
+        public override Rect? GetCover() => Filled && DrawOpacity >= 0.999 ? Area : null;
     }
 
     public sealed class EllipseAnnotation : TwoPointAnnotation
@@ -418,14 +515,75 @@ namespace ShotMark.Core
             var center = new Point(r.X + r.Width / 2, r.Y + r.Height / 2);
             dc.DrawEllipse(Filled ? ColorUtil.Brush(StrokeColor) : null, StrokePen(Thickness), center, r.Width / 2, r.Height / 2);
         }
+
+        public override bool HitTest(Point p)
+        {
+            var r = Area;
+            var d = Geo.Diff(p, new Point(r.X + r.Width / 2, r.Y + r.Height / 2));
+            double pad = Thickness / 2 + 6;
+            if (!Inside(d, r.Width / 2 + pad, r.Height / 2 + pad)) return false;
+            // Hollow: only the outline counts, so what it circles stays selectable (a very thin one is all outline).
+            return Filled || !Inside(d, r.Width / 2 - pad, r.Height / 2 - pad);
+        }
+
+        private static bool Inside(Vector d, double rx, double ry)
+        {
+            if (rx <= 0 || ry <= 0) return false;
+            double x = d.X / rx, y = d.Y / ry;
+            return x * x + y * y <= 1;
+        }
+
+        public override Rect? GetCover() => Filled && DrawOpacity >= 0.999 ? Area : null;
     }
 
-    /// <summary>Hides the area underneath by pixelating the base image.</summary>
+    /// <summary>
+    /// Solid bar ("tarja"): the way to hide data for good. Nothing of what is below takes part in its pixels.
+    /// </summary>
+    public sealed class RedactAnnotation : TwoPointAnnotation
+    {
+        public const string DefaultColorHex = "#FF000000";
+
+        public RedactAnnotation() { ColorHex = DefaultColorHex; }
+
+        public override string TypeName => "Tarja";
+
+        public override bool AlwaysOpaque => true;
+
+        public override Rect? GetCover() => Area;
+
+        public override void Render(DrawingContext dc, RenderContext ctx)
+        {
+            // Whole pixels, rounded outwards: an antialiased edge would let a line of the data through.
+            if (!(CoveredPixels(Area, ctx.BaseImage) is PixelRect r)) return;
+            dc.DrawRectangle(ColorUtil.Brush(ColorUtil.WithAlpha(StrokeColor, 255)), null, Geo.ToRect(r));
+        }
+    }
+
+    /// <summary>
+    /// Covers the area with a mosaic that cannot be undone. A real mosaic is an average of the hidden pixels, and
+    /// text can be recovered from it by trying candidates. This one is made up: its colours come only from the
+    /// pixels just outside the area, plus noise from <see cref="Seed"/>, so it says nothing about what is below.
+    /// </summary>
     public sealed class PixelateAnnotation : TwoPointAnnotation
     {
         public override string TypeName => "Pixelização";
 
         public double BlockSize { get; set; } = 12;
+
+        /// <summary>Seed of the noise, stored so the mosaic is always the same (0 in files of older versions).</summary>
+        public int Seed { get; set; }
+
+        public static int NewSeed() => Random.Shared.Next(1, int.MaxValue);
+
+        public override bool AlwaysOpaque => true;
+
+        public override Rect? GetCover() => Area;
+
+        public override void ApplyThickness(double thickness)
+        {
+            base.ApplyThickness(thickness);
+            BlockSize = Math.Max(6, thickness * 3);
+        }
 
         public override void ScaleSizes(double factor)
         {
@@ -440,23 +598,128 @@ namespace ShotMark.Core
         public override void Render(DrawingContext dc, RenderContext ctx)
         {
             var img = ctx.BaseImage;
-            if (img == null) return;
             if (!(CoveredPixels(Area, img) is PixelRect ir)) return;
 
-            string key = $"{ir.X},{ir.Y},{ir.Width},{ir.Height},{BlockSize}";
+            // Outside pixels that another layer hides are not visible in the result: they must not be sampled either.
+            int block = Math.Max(2, (int)Math.Round(BlockSize));
+            int reach = Math.Max(3, Math.Min(10, block / 2));
+            var around = Geo.ToRect(ir).Inflate(reach);
+            var hidden = ctx.Layers
+                .Where(a => !ReferenceEquals(a, this))
+                .Select(a => a is BlurAnnotation b ? b.Area : a.GetCover())
+                .OfType<Rect>()
+                .Where(r => r.Intersects(around))
+                .ToList();
+
+            string key = string.Join("|", hidden.Select(r => r.ToString()).Prepend($"{ir},{block},{Seed}"));
             if (_cache == null || _cacheKey != key || !ReferenceEquals(_cacheImage, img))
             {
-                double block = Math.Max(2, BlockSize);
-                int sw = Math.Max(1, (int)Math.Ceiling(ir.Width / block));
-                int sh = Math.Max(1, (int)Math.Ceiling(ir.Height / block));
-                _cache = ImageUtil.Downsample(img, ir, sw, sh);
+                ReplaceCache(ref _cache, Synthesize(img, ir, block, reach, hidden));
                 _cacheKey = key;
                 _cacheImage = img;
             }
 
-            using (dc.PushRenderOptions(Nearest))
+            // Drawn at full size: hard blocks whatever interpolation the zoom of the editor asks for.
+            dc.DrawImage(_cache!, Geo.ToRect(ir));
+        }
+
+        private Bitmap Synthesize(Bitmap img, PixelRect area, int block, int reach, List<Rect> hidden)
+        {
+            int cols = (area.Width + block - 1) / block, rows = (area.Height + block - 1) / block;
+            var top = new Colour[cols]; var bottom = new Colour[cols];
+            var left = new Colour[rows]; var right = new Colour[rows];
+            SampleStrip(img, new PixelRect(area.X, area.Y - reach, area.Width, reach), area, block, false, hidden, top);
+            SampleStrip(img, new PixelRect(area.X, area.Bottom, area.Width, reach), area, block, false, hidden, bottom);
+            SampleStrip(img, new PixelRect(area.X - reach, area.Y, reach, area.Height), area, block, true, hidden, left);
+            SampleStrip(img, new PixelRect(area.Right, area.Y, reach, area.Height), area, block, true, hidden, right);
+
+            int stride = area.Width * 4;
+            var pixels = GC.AllocateUninitializedArray<byte>(stride * area.Height);
+            var paint = MemoryMarshal.Cast<byte, uint>(pixels.AsSpan());
+            for (int ty = 0; ty < rows; ty++)
             {
-                dc.DrawImage(_cache, new Rect(ir.X, ir.Y, ir.Width, ir.Height));
+                int y0 = ty * block, y1 = Math.Min(area.Height, y0 + block);
+                var line = paint.Slice(y0 * area.Width, area.Width);
+                for (int tx = 0; tx < cols; tx++)
+                {
+                    int x0 = tx * block, x1 = Math.Min(area.Width, x0 + block);
+                    line.Slice(x0, x1 - x0).Fill(Block(tx, ty, cols, rows, top[tx], bottom[tx], left[ty], right[ty]));
+                }
+                for (int y = y0 + 1; y < y1; y++) line.CopyTo(paint.Slice(y * area.Width, area.Width));
+            }
+            return ImageUtil.FromBgra(pixels, area.Width, area.Height);
+        }
+
+        /// <summary>A sum of colours with its weight (0 = nothing to say).</summary>
+        private struct Colour
+        {
+            public double B, G, R, W;
+
+            public void Add(double b, double g, double r, double w) { B += b * w; G += g * w; R += r * w; W += w; }
+
+            public void Add(Colour c, double w)
+            {
+                if (c.W > 0) Add(c.B / c.W, c.G / c.W, c.R / c.W, w);
+            }
+        }
+
+        /// <summary>Average colour next to each block along one side (the strip lies outside the area).</summary>
+        private static void SampleStrip(Bitmap img, PixelRect strip, PixelRect area, int block, bool vertical, List<Rect> hidden, Colour[] cells)
+        {
+            strip = ImageUtil.Clamp(strip, img);
+            if (strip.Width < 1 || strip.Height < 1) return;
+            var px = ImageUtil.ToBgra(img, strip);
+            var skip = hidden.Select(Geo.ToPixelRect).ToList();
+            var raw = new Colour[cells.Length];
+            for (int y = 0, o = 0; y < strip.Height; y++)
+            {
+                for (int x = 0; x < strip.Width; x++, o += 4)
+                {
+                    if (px[o + 3] == 0) continue;
+                    var p = new PixelPoint(strip.X + x, strip.Y + y);
+                    if (skip.Exists(r => r.Contains(p))) continue;
+                    raw[(vertical ? p.Y - area.Y : p.X - area.X) / block].Add(px[o], px[o + 1], px[o + 2], px[o + 3] / 255.0);
+                }
+            }
+            // Blend with the neighbours, or each block of the border would leave a visible streak across the mosaic.
+            for (int i = 0; i < cells.Length; i++)
+            {
+                for (int d = -2; d <= 2; d++)
+                {
+                    if (i + d >= 0 && i + d < cells.Length) cells[i].Add(raw[i + d], 3 - Math.Abs(d));
+                }
+            }
+        }
+
+        /// <summary>One block: the four sides blended by distance, then noise towards a contrasting tone, like text would give.</summary>
+        private uint Block(int tx, int ty, int cols, int rows, Colour top, Colour bottom, Colour left, Colour right)
+        {
+            var c = new Colour();
+            c.Add(top, 1.0 / (ty + 1));
+            c.Add(bottom, 1.0 / (rows - ty));
+            c.Add(left, 1.0 / (tx + 1));
+            c.Add(right, 1.0 / (cols - tx));
+            if (c.W <= 0) c.Add(0x9C, 0x94, 0x8C, 1); // whole image covered: nothing outside to imitate
+            double b = c.B / c.W, g = c.G / c.W, r = c.R / c.W;
+
+            uint n = Noise(tx, ty);
+            double ink = 0.114 * b + 0.587 * g + 0.299 * r > 110 ? 28 : 232;
+            double amount = 0.04 + 0.42 * Math.Pow((n & 0xFFF) / 4095.0, 1.7);
+            double Mix(double v, int shift) => v + (ink - v) * amount + ((n >> shift) & 15) - 7.5;
+            return 0xFF000000 | Byte(Mix(r, 12)) << 16 | Byte(Mix(g, 16)) << 8 | Byte(Mix(b, 20));
+        }
+
+        private static uint Byte(double v) => (uint)Math.Max(0, Math.Min(255, Math.Round(v)));
+
+        /// <summary>Same value for the same block and seed on every run and system.</summary>
+        private uint Noise(int tx, int ty)
+        {
+            unchecked
+            {
+                uint h = (uint)Seed * 0x9E3779B1u ^ (uint)tx * 0x85EBCA77u ^ (uint)ty * 0xC2B2AE3Du;
+                h ^= h >> 15; h *= 0x2C1B3C6Du;
+                h ^= h >> 12; h *= 0x297A2D39u;
+                return h ^ h >> 15;
             }
         }
     }
@@ -471,7 +734,8 @@ namespace ShotMark.Core
 
         private double EffectiveThickness => Highlighter ? Math.Max(10, Thickness * 4) : Thickness;
 
-        public void AddPoint(Point p) => Points.Add(new Pt(p.X, p.Y));
+        // A tenth of a pixel is plenty, and keeps the project file and the undo history small.
+        public void AddPoint(Point p) => Points.Add(new Pt(Math.Round(p.X, 1), Math.Round(p.Y, 1)));
 
         public override Rect GetBounds()
         {
@@ -615,7 +879,13 @@ namespace ShotMark.Core
         public override void ScaleSizes(double factor)
         {
             base.ScaleSizes(factor);
+            // The box grows and shrinks around its centre, which TransformPoints puts in the right place. The new
+            // box is measured: rounding and the minimum size make it differ from the old one times the factor.
+            var before = GetBox();
             FontSize = Math.Max(6, FontSize * factor);
+            var after = GetBox();
+            X += (before.Width - after.Width) / 2;
+            Y += (before.Height - after.Height) / 2;
         }
 
         /// <summary>Rounded box merged with a triangular pointer towards the tail.</summary>
@@ -697,6 +967,12 @@ namespace ShotMark.Core
             X = c.X; Y = c.Y;
         }
 
+        public override void ApplyThickness(double thickness)
+        {
+            base.ApplyThickness(thickness);
+            Radius = 12 + thickness * 1.5;
+        }
+
         public override void ScaleSizes(double factor)
         {
             base.ScaleSizes(factor);
@@ -717,7 +993,10 @@ namespace ShotMark.Core
         }
     }
 
-    /// <summary>Smooth blur of the area underneath (downscale + bilinear upscale).</summary>
+    /// <summary>
+    /// Smooth blur of the area underneath (downscale + smooth upscale). Only a visual effect: large text
+    /// can still be recognised, so it does not count as hiding anything.
+    /// </summary>
     public sealed class BlurAnnotation : TwoPointAnnotation
     {
         public override string TypeName => "Desfoque";
@@ -728,6 +1007,14 @@ namespace ShotMark.Core
         private string? _cacheKey;
         private Bitmap? _cacheImage;
 
+        public override bool AlwaysOpaque => true;
+
+        public override void ApplyThickness(double thickness)
+        {
+            base.ApplyThickness(thickness);
+            Strength = Math.Max(4, thickness * 2.5);
+        }
+
         public override void ScaleSizes(double factor)
         {
             base.ScaleSizes(factor);
@@ -737,30 +1024,54 @@ namespace ShotMark.Core
         public override void Render(DrawingContext dc, RenderContext ctx)
         {
             var img = ctx.BaseImage;
-            if (img == null) return;
             if (!(CoveredPixels(Area, img) is PixelRect ir)) return;
+            var dest = Geo.ToRect(ir);
 
-            string key = $"{ir.X},{ir.Y},{ir.Width},{ir.Height},{Strength}";
+            // Blurring the original where another layer hides it would bring the hidden data back.
+            var covers = ctx.Layers.Where(a => a.GetCover() is Rect r && r.Intersects(dest)).Cast<TwoPointAnnotation>().ToList();
+            string key = $"{ir},{Strength}";
+            if (covers.Count > 0)
+            {
+                // A mosaic also depends on its surroundings, hence every covering or blurred layer in the key.
+                key = string.Join("|", ctx.Layers.OfType<TwoPointAnnotation>()
+                    .Where(a => a is BlurAnnotation || a.GetCover() != null)
+                    .Select(a => $"{a.TypeName}{a.Area},{a.ColorHex},{a.Thickness},{(a as PixelateAnnotation)?.Seed},{(a as PixelateAnnotation)?.BlockSize}")
+                    .Prepend(key));
+            }
+
             if (_cache == null || _cacheKey != key || !ReferenceEquals(_cacheImage, img))
             {
-                double k = Math.Max(2, Strength);
-                int sw = Math.Max(1, (int)Math.Ceiling(ir.Width / k));
-                int sh = Math.Max(1, (int)Math.Ceiling(ir.Height / k));
-                _cache = ImageUtil.Downsample(img, ir, sw, sh);
+                ReplaceCache(ref _cache, covers.Count == 0 ? Blurred(img, ir) : BlurredWith(covers, ctx, ir));
                 _cacheKey = key;
                 _cacheImage = img;
             }
+            dc.DrawImage(_cache!, dest);
+        }
 
-            var dest = new Rect(ir.X, ir.Y, ir.Width, ir.Height);
-            using (dc.PushClip(dest))
-            using (dc.PushRenderOptions(Smooth))
+        /// <summary>The result has full size, so it stays smooth when the editor shows hard pixels (large zoom).</summary>
+        private Bitmap Blurred(Bitmap source, PixelRect area)
+        {
+            double k = Math.Max(2, Strength);
+            int sw = Math.Max(1, (int)Math.Ceiling(area.Width / k)), sh = Math.Max(1, (int)Math.Ceiling(area.Height / k));
+            using var small = ImageUtil.Downsample(source, area, sw, sh);
+            // Bilinear: ten times faster than the best quality, which matters while something is dragged over it.
+            return small.CreateScaledBitmap(area.Size, BitmapInterpolationMode.MediumQuality);
+        }
+
+        private Bitmap BlurredWith(IEnumerable<Annotation> covers, RenderContext ctx, PixelRect area)
+        {
+            using var source = new RenderTargetBitmap(area.Size, ImageUtil.Dpi);
+            using (var dc = source.CreateDrawingContext())
+            using (dc.PushTransform(Matrix.CreateTranslation(-area.X, -area.Y)))
             {
-                dc.DrawImage(_cache, dest);
+                dc.DrawImage(ctx.BaseImage, ctx.ImageRect);
+                foreach (var a in covers) a.Draw(dc, ctx);
             }
+            return Blurred(source, new PixelRect(area.Size));
         }
     }
 
-    /// <summary>Darkens everything outside the area to draw attention to it.</summary>
+    /// <summary>Darkens everything outside the area to draw attention to it. Several spotlights add up their areas.</summary>
     public sealed class SpotlightAnnotation : TwoPointAnnotation
     {
         public override string TypeName => "Holofote";
@@ -768,16 +1079,28 @@ namespace ShotMark.Core
         /// <summary>How dark the outside gets, 0–1.</summary>
         public double Dim { get; set; } = 0.6;
 
+        // Render applies it: the group is drawn once, with the strongest dimming of its members.
+        protected override double DrawOpacity => 1.0;
+
+        private double LayerOpacity => Math.Max(0.05, Math.Min(1, Opacity));
+
         public override void Render(DrawingContext dc, RenderContext ctx)
         {
-            var img = ctx.BaseImage;
-            if (img == null) return;
-            var full = new Rect(0, 0, img.PixelSize.Width, img.PixelSize.Height);
-            var hole = new RectangleGeometry(Area, 6, 6);
-            var dim = new CombinedGeometry(GeometryCombineMode.Exclude, new RectangleGeometry(full), hole);
-            var brush = ColorUtil.Brush(Color.FromArgb((byte)(255 * Math.Max(0, Math.Min(1, Dim))), 0, 0, 0));
-            dc.DrawGeometry(brush, null, dim);
-            dc.DrawGeometry(null, MakePen(Color.FromArgb(200, 255, 255, 255), 1.5), hole);
+            var group = ctx.Spotlights;
+            if (group.Count > 0 && !ReferenceEquals(group[0], this)) return;
+
+            Geometry lit = new RectangleGeometry(Area, 6, 6);
+            double dim = Dim * LayerOpacity, frame = LayerOpacity;
+            foreach (var s in group.Skip(1))
+            {
+                lit = new CombinedGeometry(GeometryCombineMode.Union, lit, new RectangleGeometry(s.Area, 6, 6));
+                dim = Math.Max(dim, s.Dim * s.LayerOpacity);
+                frame = Math.Max(frame, s.LayerOpacity);
+            }
+            var outside = new CombinedGeometry(GeometryCombineMode.Exclude, new RectangleGeometry(ctx.ImageRect), lit);
+            var brush = ColorUtil.Brush(Color.FromArgb((byte)(255 * Math.Max(0, Math.Min(1, dim))), 0, 0, 0));
+            dc.DrawGeometry(brush, null, outside);
+            dc.DrawGeometry(null, MakePen(Color.FromArgb((byte)(200 * frame), 255, 255, 255), 1.5), lit);
         }
 
         public override bool HitTest(Point p)
@@ -787,7 +1110,7 @@ namespace ShotMark.Core
         }
     }
 
-    /// <summary>Round magnifying glass that enlarges the area it covers.</summary>
+    /// <summary>Round magnifying glass that enlarges what is below it: the image with its layers, redactions included.</summary>
     public sealed class MagnifyAnnotation : TwoPointAnnotation
     {
         public override string TypeName => "Lupa";
@@ -796,17 +1119,17 @@ namespace ShotMark.Core
 
         public override void Render(DrawingContext dc, RenderContext ctx)
         {
-            var img = ctx.BaseImage;
             var r = Area;
-            if (img == null || r.Width < 4 || r.Height < 4) return;
+            if (r.Width < 4 || r.Height < 4) return;
             var c = new Point(r.X + r.Width / 2, r.Y + r.Height / 2);
             var circle = new EllipseGeometry { Center = c, RadiusX = r.Width / 2, RadiusY = r.Height / 2 };
 
             double z = Math.Max(1.1, Zoom);
             using (dc.PushGeometryClip(circle))
             using (dc.PushRenderOptions(Smooth))
+            using (dc.PushTransform(Matrix.CreateTranslation(-c.X, -c.Y) * Matrix.CreateScale(z, z) * Matrix.CreateTranslation(c.X, c.Y)))
             {
-                dc.DrawImage(img, new Rect(c.X - c.X * z, c.Y - c.Y * z, img.PixelSize.Width * z, img.PixelSize.Height * z));
+                ctx.DrawUnderLens(dc, this);
             }
             dc.DrawGeometry(null, MakePen(StrokeColor, Math.Max(2, Thickness)), circle);
         }
@@ -850,6 +1173,12 @@ namespace ShotMark.Core
         {
             var c = map(new Point(X, Y));
             X = c.X; Y = c.Y;
+        }
+
+        public override void ApplyThickness(double thickness)
+        {
+            base.ApplyThickness(thickness);
+            Size = 28 + thickness * 4;
         }
 
         public override void ScaleSizes(double factor)
