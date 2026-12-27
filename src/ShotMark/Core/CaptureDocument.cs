@@ -215,7 +215,9 @@ namespace ShotMark.Core
         /// <summary>The same copy is reused while the file stays blocked, instead of leaving one per attempt.</summary>
         private static string CopyFor(string path)
         {
-            if (Copies.TryGetValue(path, out var known)) return known.Path;
+            // Not when the user has opened the copy and worked on it: that would throw those edits away.
+            if (Copies.TryGetValue(path, out var known) && (!File.Exists(known.Path) || File.GetLastWriteTimeUtc(known.Path) == known.Written))
+                return known.Path;
             return NewCopyPath(path);
         }
 
@@ -246,34 +248,36 @@ namespace ShotMark.Core
         public static CaptureDocument Load(string path)
         {
             if (IsPending(path)) FlushPending();
-            using var fs = SafeFile.OpenShared(path);
-            using var zip = new ZipArchive(fs, ZipArchiveMode.Read);
-
-            var imageEntry = zip.GetEntry(ImageEntry) ?? throw new InvalidDataException("Arquivo .smk sem imagem.");
             byte[] png;
-            using (var s = imageEntry.Open())
-            using (var ms = new MemoryStream())
+            string? json = null;
+            // Decoding takes much longer than reading and, on Windows, a file cannot be replaced while it is open.
+            using (var fs = SafeFile.OpenShared(path))
+            using (var zip = new ZipArchive(fs, ZipArchiveMode.Read))
             {
-                s.CopyTo(ms);
-                png = ms.ToArray();
+                var imageEntry = zip.GetEntry(ImageEntry) ?? throw new InvalidDataException("Arquivo .smk sem imagem.");
+                using (var s = imageEntry.Open())
+                using (var ms = new MemoryStream())
+                {
+                    s.CopyTo(ms);
+                    png = ms.ToArray();
+                }
+                if (zip.GetEntry(ManifestEntry) is ZipArchiveEntry manifestEntry)
+                {
+                    using var s = manifestEntry.Open();
+                    using var reader = new StreamReader(s, Encoding.UTF8);
+                    json = reader.ReadToEnd();
+                }
             }
             var image = ImageUtil.Decode(new MemoryStream(png));
             ImageUtil.RememberPng(image, png); // saving the edits writes the same picture back
 
             var doc = new CaptureDocument(image) { FilePath = path };
-
-            var manifestEntry = zip.GetEntry(ManifestEntry);
-            if (manifestEntry != null)
+            var manifest = json != null ? JsonSerializer.Deserialize<Manifest>(json, AnnotationSerializer.Options) : null;
+            if (manifest != null)
             {
-                using var s = manifestEntry.Open();
-                using var reader = new StreamReader(s, Encoding.UTF8);
-                var manifest = JsonSerializer.Deserialize<Manifest>(reader.ReadToEnd(), AnnotationSerializer.Options);
-                if (manifest != null)
-                {
-                    if (!string.IsNullOrEmpty(manifest.Id)) doc.Id = manifest.Id;
-                    doc.CreatedUtc = manifest.CreatedUtc;
-                    doc.Annotations = manifest.Annotations ?? new List<Annotation>();
-                }
+                if (!string.IsNullOrEmpty(manifest.Id)) doc.Id = manifest.Id;
+                doc.CreatedUtc = manifest.CreatedUtc;
+                doc.Annotations = manifest.Annotations ?? new List<Annotation>();
             }
             doc.IndexedFrom = (image, Redaction.Key(doc.Annotations));
             return doc;

@@ -174,6 +174,41 @@ namespace ShotMark.Services
             await DocumentStore.SaveAsync(doc, path);
             expect(File.Exists(path) && !File.Exists(copy), "Salvar depois do bloqueio: a cópia deveria sair");
 
+            // The user worked on the copy meanwhile: the next edits go to another one.
+            File.Delete(path);
+            Directory.CreateDirectory(Path.Combine(path, "x"));
+            try { await DocumentStore.SaveAsync(doc, path); }
+            catch (SavedToCopyException ex) { copy = ex.CopyPath; }
+            File.SetLastWriteTimeUtc(copy!, DateTime.UtcNow.AddMinutes(1));
+            string? second = null;
+            try { await DocumentStore.SaveAsync(doc, path); }
+            catch (SavedToCopyException ex) { second = ex.CopyPath; }
+            expect(second != null && second != copy, "Salvar com o arquivo bloqueado: a cópia em que o usuário mexeu foi substituída");
+            Directory.Delete(path, recursive: true);
+            await DocumentStore.SaveAsync(doc, path);
+            expect(File.Exists(copy) && !File.Exists(second), "Salvar depois do bloqueio: a cópia em que o usuário mexeu deveria ficar");
+            File.Delete(copy!);
+
+            if (OperatingSystem.IsWindows())
+            {
+                // The real thing: another program is reading the file and does not let it be replaced.
+                string? held = null;
+                using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    try { await DocumentStore.SaveAsync(doc, path); }
+                    catch (SavedToCopyException ex) { held = ex.CopyPath; }
+                }
+                expect(held != null && File.Exists(held), "Salvar com o arquivo aberto por outro programa: deveria guardar uma cópia");
+                Task again;
+                using (SafeFile.OpenShared(path))
+                {
+                    again = DocumentStore.SaveAsync(doc, path);
+                    await Task.Delay(400);
+                }
+                await again;
+                expect(!File.Exists(held), "Salvar com o arquivo sendo lido por um instante: deveria funcionar");
+            }
+
             // Freed after a moment: no copy at all.
             File.Delete(path);
             Directory.CreateDirectory(Path.Combine(path, "x"));

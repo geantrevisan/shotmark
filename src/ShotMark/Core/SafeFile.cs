@@ -32,7 +32,10 @@ namespace ShotMark.Core
             }
         }
 
-        /// <summary>Opens a file without getting in the way of anyone who wants to write, replace or delete it.</summary>
+        /// <summary>
+        /// Opens a file letting others write to it or delete it meanwhile. Windows may still refuse to replace it
+        /// while it is open, so close it as soon as it has been read.
+        /// </summary>
         public static FileStream OpenShared(string path) =>
             new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
 

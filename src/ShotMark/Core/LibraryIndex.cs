@@ -133,7 +133,8 @@ namespace ShotMark.Core
                 }
                 catch (Exception)
                 {
-                    // The index is only a search aid; the next change writes it all.
+                    // In use, disk full…: later. The file may still hold text that the user has hidden since.
+                    SaveSoon();
                 }
             }
         }

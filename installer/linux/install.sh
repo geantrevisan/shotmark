@@ -30,7 +30,7 @@ fi
 before=""
 if command -v xdg-mime >/dev/null 2>&1; then
   for type in $images; do
-    before="$before$type $(xdg-mime query default "$type" 2>/dev/null)
+    before="$before$type $(xdg-mime query default "$type" 2>/dev/null || true)
 "
   done
 fi
