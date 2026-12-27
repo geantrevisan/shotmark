@@ -43,6 +43,10 @@ namespace ShotMark.Platform
     /// <summary>Receives BGRA frames (width * height * 4 bytes, top-down) and writes a video file.</summary>
     public interface IVideoEncoder : IDisposable
     {
+        /// <summary>Completes once frames can be taken; fails, with a user-readable message, when the encoder cannot start.</summary>
+        Task Ready => Task.CompletedTask;
+        /// <summary>The size of the video when it had to be made smaller than the frames.</summary>
+        PixelSize? ReducedTo => null;
         void AddFrame(byte[] bgra, TimeSpan timestamp);
         /// <summary>Finishes the file. After this the encoder is done.</summary>
         void Finish();
@@ -125,6 +129,8 @@ namespace ShotMark.Platform
 
         // ---- native window tweaks (call after the window is opened) ----
         void ApplyTraits(Window window, WindowTraits traits);
+        /// <summary>False when <see cref="WindowTraits.ExcludeFromCapture"/> has no effect: such windows must stay out of the captured area.</summary>
+        bool CanExcludeFromCapture => true;
         /// <summary>Moves/resizes a window in physical pixels, keeping it topmost when asked.</summary>
         void SetPixelBounds(Window window, PixelRect bounds, bool topmost, bool activate);
         /// <summary>Brings a window to the front even when another app is active.</summary>

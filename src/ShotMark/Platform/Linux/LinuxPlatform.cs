@@ -274,6 +274,9 @@ namespace ShotMark.Platform.Linux
             return handle != null && handle.HandleDescriptor == "XID" ? handle.Handle : 0;
         }
 
+        /// <summary>X11 and Wayland have no way to leave a window out of the picture.</summary>
+        public bool CanExcludeFromCapture => false;
+
         public void ApplyTraits(Window window, WindowTraits traits)
         {
             try

@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Text;
+using System.Threading.Tasks;
 using ShotMark.Services;
 
 namespace ShotMark.Platform.Linux
@@ -21,7 +22,8 @@ namespace ShotMark.Platform.Linux
         private byte[]? _last;
         private long _written;
         private TimeSpan _first;
-        private bool _finished, _completed, _disposed, _failed;
+        private bool _finished, _completed, _failed;
+        private volatile bool _disposed;
 
         public FfmpegEncoder(string path, int width, int height, int fps)
         {
@@ -75,6 +77,23 @@ namespace ShotMark.Platform.Linux
             };
             _process.BeginErrorReadLine();
             _process.BeginOutputReadLine();
+            Ready = CheckStartAsync();
+        }
+
+        /// <summary>ffmpeg refuses its arguments or the output file right away, long before the first frame.</summary>
+        public Task Ready { get; }
+
+        private async Task CheckStartAsync()
+        {
+            for (int i = 0; i < 5; i++)
+            {
+                await Task.Delay(100).ConfigureAwait(false);
+                if (_disposed) return;
+                bool gone;
+                try { gone = _process.HasExited; }
+                catch (InvalidOperationException) { return; } // disposed meanwhile
+                if (gone) throw new InvalidOperationException("O ffmpeg não conseguiu iniciar a gravação: " + ErrorText());
+            }
         }
 
         private static string? s_codec;

@@ -404,6 +404,9 @@ namespace ShotMark.Services
                 Expect(ico.Length > 500 && AppIcon.Window != null, "Ícone: .ico");
             });
 
+            Step("gravação: GIF", () => RecordingSmoke.Gif(outDir, Expect));
+            Step("gravação: janelas e tamanho", () => RecordingSmoke.Placement(Expect));
+            await StepAsync("gravação", () => Task.Run(() => RecordingSmoke.Recorder(outDir, Expect)));
             await StepAsync("captura com rolagem", () => Task.Run(() => ScrollSmoke.RunAsync(Fail)));
 
             // ---- optional sample from the Windows version ---------------------------------
