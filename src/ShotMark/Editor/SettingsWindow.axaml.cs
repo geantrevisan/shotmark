@@ -103,8 +103,7 @@ namespace ShotMark.Editor
             ShowNotifications.IsChecked = s.ShowNotifications;
 
             UsePrintScreen.IsChecked = s.UsePrintScreenKey;
-            Delay0.IsChecked = s.DefaultDelaySeconds <= 0;
-            Delay3.IsChecked = s.DefaultDelaySeconds is > 0 and <= 3;
+            Delay3.IsChecked = s.DefaultDelaySeconds <= 3; // 0 = never chosen: the delayed capture waits 3 s
             Delay5.IsChecked = s.DefaultDelaySeconds is > 3 and <= 5;
             Delay10.IsChecked = s.DefaultDelaySeconds > 5;
             IncludeCursor.IsChecked = s.IncludeCursor;
@@ -120,6 +119,7 @@ namespace ShotMark.Editor
             HkFull.Hotkey = s.FullScreenHotkey;
             HkRepeat.Hotkey = s.RepeatHotkey;
             HkDelayed.Hotkey = s.DelayedHotkey;
+            HkOcr.Hotkey = s.OcrHotkey ?? new HotkeySetting();
 
             LibraryFolder.Text = s.LibraryFolder;
             FileNamePattern.Text = s.FileNamePattern;
@@ -152,7 +152,7 @@ namespace ShotMark.Editor
             s.ShowNotifications = ShowNotifications.IsChecked == true;
 
             s.UsePrintScreenKey = UsePrintScreen.IsChecked == true;
-            s.DefaultDelaySeconds = Delay3.IsChecked == true ? 3 : Delay5.IsChecked == true ? 5 : Delay10.IsChecked == true ? 10 : 0;
+            s.DefaultDelaySeconds = Delay10.IsChecked == true ? 10 : Delay5.IsChecked == true ? 5 : 3;
             s.IncludeCursor = IncludeCursor.IsChecked == true;
             s.ShowMagnifier = ShowMagnifier.IsChecked == true;
             s.SmartDetection = SmartDetection.IsChecked == true;
@@ -166,6 +166,7 @@ namespace ShotMark.Editor
             s.FullScreenHotkey = HkFull.Hotkey;
             s.RepeatHotkey = HkRepeat.Hotkey;
             s.DelayedHotkey = HkDelayed.Hotkey;
+            s.OcrHotkey = HkOcr.Hotkey;
 
             s.LibraryFolder = string.IsNullOrWhiteSpace(LibraryFolder.Text) ? AppSettings.DefaultLibraryFolder : LibraryFolder.Text.Trim();
             s.FileNamePattern = string.IsNullOrWhiteSpace(FileNamePattern.Text) ? "Captura {data} {hora}" : FileNamePattern.Text.Trim();
@@ -182,7 +183,7 @@ namespace ShotMark.Editor
 
         private static string? Validate(AppSettings s)
         {
-            var hotkeys = new[] { s.RegionHotkey, s.WindowHotkey, s.FullScreenHotkey, s.RepeatHotkey, s.DelayedHotkey }
+            var hotkeys = new[] { s.RegionHotkey, s.WindowHotkey, s.FullScreenHotkey, s.RepeatHotkey, s.DelayedHotkey, s.OcrHotkey }
                 .Where(h => !h.IsEmpty).ToList();
             var dup = hotkeys.GroupBy(h => (h.Modifiers, h.Key)).FirstOrDefault(g => g.Count() > 1);
             if (dup != null) return $"O atalho {dup.First()} está repetido.";

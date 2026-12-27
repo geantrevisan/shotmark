@@ -1,4 +1,5 @@
 using System;
+using System.Threading;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
@@ -16,16 +17,21 @@ namespace ShotMark.UI
     /// </summary>
     public sealed class PinWindow : Window
     {
-        private const double Frame = 15; // shadow margin + border on each side
+        private const double ShadowMargin = 14, Edge = 1; // around the image, on each side
+        private readonly PixelRect? _source;
+        private bool _closeOnRelease;
+        private PointerPressedEventArgs? _press;
 
         private readonly Bitmap _image;
         private readonly Image _view;
         private double _zoom = 1.0;
         private double _dpiScale = 1.0;
 
-        public PinWindow(Bitmap image, Action<Bitmap>? openInEditor = null)
+        /// <param name="source">Where the image was captured, in screen pixels: it opens exactly on top of it. Without it, at the mouse.</param>
+        public PinWindow(Bitmap image, Action? openInEditor = null, PixelRect? source = null)
         {
             _image = image;
+            _source = source;
             Title = "ShotMark — fixado na tela";
             Icon = AppIcon.Window;
             SystemDecorations = SystemDecorations.None;
@@ -42,8 +48,8 @@ namespace ShotMark.UI
             RenderOptions.SetBitmapInterpolationMode(_view, BitmapInterpolationMode.HighQuality);
             Content = new Border
             {
-                Margin = new Thickness(14),
-                BorderThickness = new Thickness(1),
+                Margin = new Thickness(ShadowMargin),
+                BorderThickness = new Thickness(Edge),
                 BorderBrush = new SolidColorBrush(Color.FromRgb(0x3B, 0x82, 0xF6)),
                 Background = Brushes.Black,
                 Child = _view,
@@ -53,7 +59,7 @@ namespace ShotMark.UI
 
             var menu = new ContextMenu();
             AddItem(menu, "Copiar imagem", () => PlatformServices.Current.SetClipboardImage(_image));
-            if (openInEditor != null) AddItem(menu, "Abrir no editor", () => openInEditor(_image));
+            if (openInEditor != null) AddItem(menu, "Abrir no editor", openInEditor);
             menu.Items.Add(new Separator());
             AddItem(menu, "Tamanho real (100%)", () => SetZoom(1.0));
             AddItem(menu, "Opacidade 100%", () => Opacity = 1.0);
@@ -63,11 +69,11 @@ namespace ShotMark.UI
             AddItem(menu, "Fechar", Close, new KeyGesture(Key.Escape));
             ContextMenu = menu;
 
-            // Open centred on the mouse. The scale of that monitor is the best guess until the window exists.
+            // The scale of that monitor is the best guess until the window exists.
             var cursor = PlatformServices.Current.GetCursorPosition();
-            _dpiScale = Math.Max(0.5, WindowFit.MonitorAt(cursor).Scale);
+            _dpiScale = Math.Max(0.5, WindowFit.MonitorAt(source?.Center ?? cursor).Scale);
             SetZoom(1.0);
-            CenterOn(cursor);
+            Place(cursor);
             // Keys only arrive here when something of this window has the focus.
             Focusable = true;
             Activated += (_, _) => Focus();
@@ -79,21 +85,36 @@ namespace ShotMark.UI
                 {
                     _dpiScale = real;
                     SetZoom(1.0);
-                    CenterOn(cursor);
                 }
+                Place(cursor);
+                // The overlay that opened it is gone and the window manager may have chosen another program: Esc must work.
+                PlatformServices.Current.ForceForeground(this);
             };
         }
 
-        private void CenterOn(PixelPoint p)
+        /// <summary>
+        /// Over the place it was captured from, or centred on the mouse. Only the image counts for staying on
+        /// the monitor: the shadow around it may fall outside.
+        /// </summary>
+        private void Place(PixelPoint cursor)
         {
-            var size = EstimatedSize();
-            Position = new PixelPoint(
-                (int)Math.Round(p.X - size.Width * _dpiScale / 2),
-                (int)Math.Round(p.Y - size.Height * _dpiScale / 2));
+            int w = _image.PixelSize.Width, h = _image.PixelSize.Height;
+            PixelPoint at;
+            if (_source is PixelRect s)
+            {
+                at = s.Position;
+            }
+            else
+            {
+                var work = WindowFit.MonitorAt(cursor).WorkArea;
+                at = new PixelPoint(
+                    Math.Max(work.X, Math.Min(cursor.X - w / 2, work.Right - w)),
+                    Math.Max(work.Y, Math.Min(cursor.Y - h / 2, work.Bottom - h)));
+            }
+            // Each part of the frame is rounded to whole pixels by the layout (it matters at 125 % or 150 %).
+            int frame = (int)Math.Round(ShadowMargin * _dpiScale) + (int)Math.Round(Edge * _dpiScale);
+            Position = new PixelPoint(at.X - frame, at.Y - frame);
         }
-
-        private Size EstimatedSize() =>
-            new Size(_image.PixelSize.Width / _dpiScale * _zoom + Frame * 2, _image.PixelSize.Height / _dpiScale * _zoom + Frame * 2);
 
         private static void AddItem(ContextMenu menu, string header, Action action, KeyGesture? gesture = null)
         {
@@ -116,10 +137,35 @@ namespace ShotMark.UI
             if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
             if (e.ClickCount == 2)
             {
-                Close();
+                // Closes on the release: on X11, a window that goes away with the button down takes the next click with it.
+                _closeOnRelease = true;
+                e.Pointer.Capture(this);
                 return;
             }
-            try { BeginMoveDrag(e); } catch (InvalidOperationException) { }
+            _press = e;
+        }
+
+        protected override void OnPointerMoved(PointerEventArgs e)
+        {
+            base.OnPointerMoved(e);
+            if (_press == null) return;
+            // Only once the mouse really moves: handing the first click of a double click to the window manager
+            // would swallow the second one (X11).
+            var d = e.GetPosition(this) - _press.GetPosition(this);
+            if (Math.Abs(d.X) < 3 && Math.Abs(d.Y) < 3) return;
+            var press = _press;
+            _press = null;
+            if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+            try { BeginMoveDrag(press); } catch (InvalidOperationException) { }
+        }
+
+        protected override void OnPointerReleased(PointerReleasedEventArgs e)
+        {
+            base.OnPointerReleased(e);
+            _press = null;
+            if (!_closeOnRelease || e.InitialPressMouseButton != MouseButton.Left) return;
+            e.Pointer.Capture(null);
+            Close();
         }
 
         protected override void OnPointerWheelChanged(PointerWheelEventArgs e)
@@ -140,32 +186,52 @@ namespace ShotMark.UI
         }
     }
 
-    /// <summary>Big "3… 2… 1…" before a delayed capture.</summary>
+    /// <summary>Big "3… 2… 1…" before a delayed capture or a recording. A click on it, or Esc, cancels.</summary>
     public static class Countdown
     {
-        public static async Task RunAsync(int seconds)
+        private const uint VkEscape = 0x1B;
+
+        /// <param name="caption">"Capturando em", "Gravando em"…</param>
+        /// <returns>False when it was cancelled, by the user or through <paramref name="cancel"/>.</returns>
+        public static async Task<bool> RunAsync(int seconds, string caption, CancellationToken cancel = default)
         {
-            if (seconds <= 0) return;
+            if (seconds <= 0) return !cancel.IsCancellationRequested;
+            var muted = new SolidColorBrush(Color.FromRgb(0xC8, 0xCB, 0xD0));
             var number = new TextBlock
             {
+                Text = seconds.ToString(),
                 FontSize = 72,
                 FontWeight = FontWeight.Bold,
                 Foreground = Brushes.White,
                 HorizontalAlignment = HorizontalAlignment.Center,
             };
-            var caption = new TextBlock
-            {
-                Text = "Capturando em",
-                FontSize = 13,
-                Foreground = new SolidColorBrush(Color.FromRgb(0xC8, 0xCB, 0xD0)),
-                HorizontalAlignment = HorizontalAlignment.Center,
-            };
             var panel = new StackPanel();
-            panel.Children.Add(caption);
+            panel.Children.Add(new TextBlock { Text = caption, FontSize = 13, Foreground = muted, HorizontalAlignment = HorizontalAlignment.Center });
             panel.Children.Add(number);
+
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+            // The window has no keyboard focus (the user is getting another program ready): Esc is a hotkey for these seconds.
+            using var keys = PlatformServices.Current.CreateHotkeys();
+            // A key press or a click may still be on its way when the countdown is already over.
+            void Abort()
+            {
+                try { stop.Cancel(); }
+                catch (ObjectDisposedException) { }
+            }
+            bool esc = keys.Register(0, VkEscape, Abort);
+            panel.Children.Add(new TextBlock
+            {
+                Text = esc ? "Esc ou clique para cancelar" : "Clique para cancelar",
+                FontSize = 11.5,
+                Foreground = muted,
+                Opacity = 0.8,
+                HorizontalAlignment = HorizontalAlignment.Center,
+            });
 
             var win = new Window
             {
+                // Empty title: the platform backends recognise our own helper windows by it and leave them out of the snap regions.
+                Title = "",
                 SystemDecorations = SystemDecorations.None,
                 TransparencyLevelHint = new[] { WindowTransparencyLevel.Transparent },
                 Background = Brushes.Transparent,
@@ -176,7 +242,7 @@ namespace ShotMark.UI
                 Focusable = false,
                 SizeToContent = SizeToContent.WidthAndHeight,
                 WindowStartupLocation = WindowStartupLocation.CenterScreen,
-                IsHitTestVisible = false,
+                Cursor = new Cursor(StandardCursorType.Hand),
                 Content = new Border
                 {
                     Background = new SolidColorBrush(Color.FromArgb(0xE6, 0x1F, 0x21, 0x25)),
@@ -185,15 +251,27 @@ namespace ShotMark.UI
                     Child = panel,
                 },
             };
-            number.Text = seconds.ToString();
+            win.PointerReleased += (_, _) => Abort();
+            // Alt+F4 and the like also mean "no".
+            win.Closed += (_, _) => Abort();
+            win.NeverTakeFocus();
             win.Show();
-            for (int i = seconds; i > 0; i--)
+            bool completed = true;
+            try
             {
-                number.Text = i.ToString();
-                await Task.Delay(1000);
+                for (int i = seconds; i > 0; i--)
+                {
+                    number.Text = i.ToString();
+                    await Task.Delay(1000, stop.Token);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                completed = false;
             }
             win.Close();
-            await Task.Delay(220); // let the window disappear before grabbing the screen
+            if (completed) await Task.Delay(220); // let the window disappear before grabbing the screen
+            return completed;
         }
     }
 }

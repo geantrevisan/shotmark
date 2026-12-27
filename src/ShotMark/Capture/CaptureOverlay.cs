@@ -27,6 +27,8 @@ namespace ShotMark.Capture
         RecordMp4,
         RecordGif,
         Scroll,
+        /// <summary>Recognise the text (OCR) and copy it.</summary>
+        CopyText,
     }
 
     /// <summary>
@@ -106,6 +108,7 @@ namespace ShotMark.Capture
                 platform.SetPixelBounds(this, _area, topmost: true, activate: true);
                 platform.ForceForeground(this);
                 _surface.Focus();
+                KeepFocus();
             };
             Activated += (_, _) => _surface.Focus();
             Closed += (_, _) =>
@@ -113,6 +116,29 @@ namespace ShotMark.Capture
                 _surface.Stop();
                 _ownedShot?.Dispose();
             };
+        }
+
+        /// <summary>
+        /// X11: the window manager may give the focus back to the previous program a moment after the overlay
+        /// took it (it reacts late to the window leaving its care), and then Esc/Enter would go there. Asks again
+        /// for a short while; does nothing once the overlay is active.
+        /// </summary>
+        private void KeepFocus()
+        {
+            int attempts = 0;
+            var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(40) };
+            timer.Tick += (_, _) =>
+            {
+                if (!IsVisible || ++attempts > 10)
+                {
+                    timer.Stop();
+                    return;
+                }
+                if (IsActive) return;
+                PlatformServices.Current.ForceForeground(this);
+                _surface.Focus();
+            };
+            timer.Start();
         }
 
         /// <summary>The selected area relative to the screenshot given to the constructor; null when cancelled.</summary>
@@ -198,7 +224,9 @@ namespace ShotMark.Capture
         private bool _adjMoving;
         private int _adjStartX, _adjStartY;
         private int _hoverButton = -1;
-        private readonly List<(Rect Rect, CaptureAction? Action, string Label, Geometry Icon)> _buttons = new();
+        private int _pressedButton = -1;
+        private bool _doubleClicked;
+        private readonly List<(Rect Rect, CaptureAction? Action)> _buttons = new();
         private readonly Action _cancel;
         private readonly DispatcherTimer _elementTimer;
         private readonly DispatcherTimer _flashTimer;
@@ -216,6 +244,8 @@ namespace ShotMark.Capture
         private bool _isDown;
         private bool _dragging;
         private int _downX, _downY, _curX, _curY;
+        private int _endX, _endY;            // the corner being dragged: the cursor, unless Space moved the area
+        private bool _spaceHeld, _shiftHeld;
         private string? _flash;
         private DateTime _flashUntil;
 
@@ -419,10 +449,32 @@ namespace ShotMark.Capture
             InvalidateVisual();
         }
 
-        private static PixelRect RectFrom(int x1, int y1, int x2, int y2)
+        /// <summary>Follows the cursor while the button is down: the corner moves, or the whole area while Space is held.</summary>
+        private void ContinueDrag(int fromX, int fromY)
         {
-            int x = Math.Min(x1, x2), y = Math.Min(y1, y2);
-            return new PixelRect(x, y, Math.Abs(x2 - x1) + 1, Math.Abs(y2 - y1) + 1);
+            if (!_dragging && (Math.Abs(_curX - _downX) > DragThreshold || Math.Abs(_curY - _downY) > DragThreshold))
+                _dragging = true;
+
+            int dx = _curX - fromX, dy = _curY - fromY;
+            if (_spaceHeld && _dragging)
+            {
+                var moved = SelectionMath.Move(_drag, dx, dy, _shotW, _shotH);
+                dx = moved.X - _drag.X;
+                dy = moved.Y - _drag.Y;
+                _downX += dx;
+                _downY += dy;
+            }
+            _endX = Math.Max(0, Math.Min(_shotW - 1, _endX + dx));
+            _endY = Math.Max(0, Math.Min(_shotH - 1, _endY + dy));
+            UpdateDrag();
+        }
+
+        private void UpdateDrag()
+        {
+            if (_dragging)
+                _drag = _shiftHeld
+                    ? SelectionMath.Square(_downX, _downY, _endX, _endY, _shotW, _shotH)
+                    : SelectionMath.Span(_downX, _downY, _endX, _endY);
         }
 
         // ---- input ---------------------------------------------------------------
@@ -441,8 +493,10 @@ namespace ShotMark.Capture
             if (_adjusting && AdjustMouseDown(e)) return;
             _isDown = true;
             _dragging = false;
-            _downX = _curX;
-            _downY = _curY;
+            _downX = _endX = _curX;
+            _downY = _endY = _curY;
+            _spaceHeld = false;
+            _shiftHeld = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
             _elementTimer.Stop();
             e.Pointer.Capture(this);
             e.Handled = true;
@@ -451,6 +505,7 @@ namespace ShotMark.Capture
         protected override void OnPointerMoved(PointerEventArgs e)
         {
             base.OnPointerMoved(e);
+            int fromX = _curX, fromY = _curY;
             UpdateCursor(e);
             // A second button going up while another is held arrives as a move.
             if (e.GetCurrentPoint(this).Properties.PointerUpdateKind == PointerUpdateKind.RightButtonReleased)
@@ -465,9 +520,8 @@ namespace ShotMark.Capture
             }
             if (_isDown)
             {
-                if (!_dragging && (Math.Abs(_curX - _downX) > DragThreshold || Math.Abs(_curY - _downY) > DragThreshold))
-                    _dragging = true;
-                if (_dragging) _drag = RectFrom(_downX, _downY, _curX, _curY);
+                _shiftHeld = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
+                ContinueDrag(fromX, fromY);
             }
             else
             {
@@ -503,10 +557,23 @@ namespace ShotMark.Capture
 
             if (_adjusting)
             {
-                if (_adjHandle >= 0 || _adjMoving) e.Pointer.Capture(null);
-                _adjHandle = -1;
-                _adjMoving = false;
+                int pressed = _pressedButton;
+                bool edit = _doubleClicked;
+                EndAdjustGesture();
+                e.Pointer.Capture(null);
                 e.Handled = true;
+                // Closing on the press would leave the release without a window: on X11 the next click in any
+                // ShotMark window was then lost. So the buttons act here, if the mouse is still over them.
+                if (pressed >= 0)
+                {
+                    if (ButtonAt(e.GetPosition(this)) != pressed) InvalidateVisual();
+                    else if (_buttons[pressed].Action is CaptureAction action) _finish(_sel, action);
+                    else _cancel();
+                }
+                else if (edit)
+                {
+                    _finish(_sel, CaptureAction.Edit);
+                }
                 return;
             }
             if (!_isDown) return;
@@ -529,7 +596,15 @@ namespace ShotMark.Capture
 
         private void RightButtonUp(PointerEventArgs e)
         {
-            if (_isDown)
+            if (_adjHandle >= 0 || _adjMoving || _pressedButton >= 0 || _doubleClicked)
+            {
+                // Same as below, for a handle being dragged or a button held down.
+                if (_adjHandle >= 0 || _adjMoving) _sel = _adjOrig;
+                EndAdjustGesture();
+                e.Pointer.Capture(null);
+                InvalidateVisual();
+            }
+            else if (_isDown)
             {
                 // Right click while dragging only cancels the drag.
                 _isDown = false;
@@ -554,8 +629,15 @@ namespace ShotMark.Capture
                 _dragging = false;
                 InvalidateVisual();
             }
+            EndAdjustGesture();
+        }
+
+        private void EndAdjustGesture()
+        {
             _adjHandle = -1;
             _adjMoving = false;
+            _pressedButton = -1;
+            _doubleClicked = false;
         }
 
         /// <summary>Ctrl alone (Command alone on macOS, where it plays the same role).</summary>
@@ -566,6 +648,11 @@ namespace ShotMark.Capture
         {
             base.OnKeyDown(e);
             var mods = e.KeyModifiers;
+            if (_adjusting ? AdjustKey(e.Key, mods) : DragKey(e.Key, down: true))
+            {
+                e.Handled = true;
+                return;
+            }
             switch (e.Key)
             {
                 case Key.Escape:
@@ -573,16 +660,7 @@ namespace ShotMark.Capture
                     e.Handled = true;
                     break;
                 case Key.Enter:
-                    if (_adjusting) _finish(_sel, CaptureAction.Edit);
-                    else Complete(MonitorAt(_curX, _curY));
-                    e.Handled = true;
-                    break;
-                case Key.C when _adjusting && IsControl(mods):
-                    _finish(_sel, CaptureAction.Copy);
-                    e.Handled = true;
-                    break;
-                case Key.S when _adjusting && IsControl(mods):
-                    _finish(_sel, CaptureAction.Save);
+                    Complete(MonitorAt(_curX, _curY));
                     e.Handled = true;
                     break;
                 case Key.C when mods == KeyModifiers.None:
@@ -610,6 +688,75 @@ namespace ShotMark.Capture
                     e.Handled = true;
                     break;
             }
+        }
+
+        protected override void OnKeyUp(KeyEventArgs e)
+        {
+            base.OnKeyUp(e);
+            if (!_adjusting && DragKey(e.Key, down: false)) e.Handled = true;
+        }
+
+        /// <summary>Space and Shift while dragging: move the area, keep it square.</summary>
+        private bool DragKey(Key key, bool down)
+        {
+            if (key is Key.LeftShift or Key.RightShift)
+            {
+                _shiftHeld = down;
+                if (_dragging)
+                {
+                    UpdateDrag();
+                    InvalidateVisual();
+                }
+                return _isDown;
+            }
+            if (key != Key.Space) return false;
+            _spaceHeld = down && _isDown;
+            return true;
+        }
+
+        /// <summary>The keys of the action bar: arrows adjust the selection, letters run the buttons.</summary>
+        private bool AdjustKey(Key key, KeyModifiers mods)
+        {
+            int dx = key == Key.Left ? -1 : key == Key.Right ? 1 : 0;
+            int dy = key == Key.Up ? -1 : key == Key.Down ? 1 : 0;
+            if (dx != 0 || dy != 0)
+            {
+                if (_adjHandle >= 0 || _adjMoving) return true; // the mouse is already at it
+                bool resize = mods.HasFlag(KeyModifiers.Shift);
+                int step = IsControl(mods & ~KeyModifiers.Shift) ? 10 : 1;
+                _sel = resize
+                    ? SelectionMath.Grow(_sel, dx * step, dy * step, _shotW, _shotH)
+                    : SelectionMath.Move(_sel, dx * step, dy * step, _shotW, _shotH);
+                InvalidateVisual();
+                return true;
+            }
+
+            bool plain = mods == KeyModifiers.None;
+            CaptureAction? action = key switch
+            {
+                Key.Enter => CaptureAction.Edit,
+                Key.C when plain || IsControl(mods) => CaptureAction.Copy,
+                Key.S when plain || IsControl(mods) => CaptureAction.Save,
+                Key.E when plain => CaptureAction.Edit,
+                Key.F when plain => CaptureAction.Pin,
+                Key.T when plain => CaptureAction.CopyText,
+                Key.V when plain => CaptureAction.RecordMp4,
+                Key.G when plain => CaptureAction.RecordGif,
+                Key.R when plain => CaptureAction.Scroll,
+                _ => null,
+            };
+            if (action.HasValue)
+            {
+                _finish(_sel, action.Value);
+                return true;
+            }
+            if (key == Key.A && IsControl(mods))
+            {
+                _sel = new PixelRect(0, 0, _shotW, _shotH);
+                InvalidateVisual();
+                return true;
+            }
+            return key is Key.PageUp or Key.PageDown; // they choose the element, and that is done
         }
 
         private async void CopyText(string text)
@@ -680,8 +827,8 @@ namespace ShotMark.Capture
             int b = ButtonAt(e.GetPosition(this));
             if (b >= 0)
             {
-                var action = _buttons[b].Action;
-                if (action.HasValue) _finish(_sel, action.Value); else _cancel();
+                _pressedButton = b;
+                e.Pointer.Capture(this);
                 e.Handled = true;
                 return true;
             }
@@ -689,7 +836,8 @@ namespace ShotMark.Capture
             bool inside = Contains(_sel, _curX, _curY);
             if (e.ClickCount == 2 && inside)
             {
-                _finish(_sel, CaptureAction.Edit);
+                _doubleClicked = true;
+                e.Pointer.Capture(this);
                 e.Handled = true;
                 return true;
             }
@@ -710,6 +858,9 @@ namespace ShotMark.Capture
             // Click outside: start a brand-new selection.
             _adjusting = false;
             Cursor = CrossCursor;
+            // What was under the mouse is from the previous selection: a plain click must take what is here now.
+            _levels.Clear();
+            UpdateHover();
             return false;
         }
 
@@ -718,33 +869,14 @@ namespace ShotMark.Capture
             if (e.GetCurrentPoint(this).Properties.IsLeftButtonPressed && (_adjHandle >= 0 || _adjMoving))
             {
                 int dx = _curX - _adjStartX, dy = _curY - _adjStartY;
-                int l = _adjOrig.X, t = _adjOrig.Y, r = _adjOrig.X + _adjOrig.Width, bt = _adjOrig.Y + _adjOrig.Height;
-                if (_adjMoving)
-                {
-                    dx = Math.Max(-l, Math.Min(_shotW - r, dx));
-                    dy = Math.Max(-t, Math.Min(_shotH - bt, dy));
-                    l += dx; r += dx; t += dy; bt += dy;
-                }
-                else
-                {
-                    switch (_adjHandle)
-                    {
-                        case 0: l = _curX; t = _curY; break;
-                        case 1: t = _curY; break;
-                        case 2: r = _curX; t = _curY; break;
-                        case 3: r = _curX; break;
-                        case 4: r = _curX; bt = _curY; break;
-                        case 5: bt = _curY; break;
-                        case 6: l = _curX; bt = _curY; break;
-                        case 7: l = _curX; break;
-                    }
-                }
-                int x1 = Math.Min(l, r), x2 = Math.Max(l, r), y1 = Math.Min(t, bt), y2 = Math.Max(t, bt);
-                _sel = new PixelRect(x1, y1, Math.Max(2, x2 - x1), Math.Max(2, y2 - y1));
+                _sel = _adjMoving
+                    ? SelectionMath.Move(_adjOrig, dx, dy, _shotW, _shotH)
+                    : SelectionMath.DragHandle(_adjOrig, _adjHandle, dx, dy, _curX, _curY, _shotW, _shotH);
                 InvalidateVisual();
                 return;
             }
 
+            if (_pressedButton >= 0 || _doubleClicked) return;
             int hover = ButtonAt(e.GetPosition(this));
             if (hover != _hoverButton)
             {
@@ -779,6 +911,22 @@ namespace ShotMark.Capture
             }
         }
 
+        private static readonly (CaptureAction? Action, string Label, Geometry Icon, bool GapBefore, string Tip)[] BarButtons =
+        {
+            (CaptureAction.Edit, "Editar", Icons.Pen, false, "Abrir no editor  ·  tecla E ou Enter"),
+            (CaptureAction.Copy, "Copiar", Icons.Copy, false, "Copiar a imagem  ·  tecla C ou Ctrl+C"),
+            (CaptureAction.Save, "Salvar", Icons.Save, false, "Salvar em um arquivo  ·  tecla S ou Ctrl+S"),
+            (CaptureAction.Pin, "Fixar", Icons.Pin, false, "Fixar na tela, por cima das outras janelas  ·  tecla F"),
+            (CaptureAction.CopyText, "Texto", Icons.Ocr, false, "Reconhecer e copiar o texto da área  ·  tecla T"),
+            (CaptureAction.RecordMp4, "Vídeo", Icons.Video, true, "Gravar vídeo (MP4) da área  ·  tecla V"),
+            (CaptureAction.RecordGif, "GIF", Icons.Video, false, "Gravar GIF animado da área  ·  tecla G"),
+            (CaptureAction.Scroll, "Rolagem", Icons.Scroll, false, "Captura com rolagem da área  ·  tecla R"),
+            (null, "", CloseIcon, true, "Cancelar  ·  Esc"),
+        };
+
+        private const string AdjustTip = "Setas: mover 1 px (Ctrl: 10 px)  ·  Shift+setas: redimensionar  ·  Enter: editar  ·  Esc: cancelar" +
+                                         "  ·  Para ir direto ao editor: Configurações › Geral";
+
         private void RenderAdjust(DrawingContext dc, Rect full)
         {
             var r = ToDip(_sel);
@@ -790,7 +938,6 @@ namespace ShotMark.Capture
                 var c = new Point(hp.X * ScaleX, hp.Y * ScaleY);
                 dc.DrawRectangle(HandleFill, SelectionPen, new Rect(c.X - 4.5, c.Y - 4.5, 9, 9));
             }
-            DrawLabel(dc, $"{_sel.Width} × {_sel.Height}", LabelPos(_sel));
 
             // ---- action bar ----
             // Everything is placed inside the work area of the monitor that holds the selection: the
@@ -798,17 +945,7 @@ namespace ShotMark.Capture
             // (monitors of different sizes) and the taskbar.
             var mon = WorkAreaDip(_sel);
             const double margin = 8;
-            var specs = new List<(CaptureAction? Action, string Label, Geometry Icon, bool GapBefore)>
-            {
-                (CaptureAction.Edit, "Editar", Icons.Pen, false),
-                (CaptureAction.Copy, "Copiar", Icons.Copy, false),
-                (CaptureAction.Save, "Salvar", Icons.Save, false),
-                (CaptureAction.Pin, "Fixar", Icons.Pin, false),
-                (CaptureAction.RecordMp4, "Vídeo", Icons.Video, true),
-                (CaptureAction.RecordGif, "GIF", Icons.Video, false),
-                (CaptureAction.Scroll, "Rolagem", Icons.Scroll, false),
-                (null, "", Icons.Unlock, true),
-            };
+            var specs = BarButtons;
             const double h = 34, pad = 6, gap = 2, sep = 12;
 
             List<FormattedText?> MakeLabels(bool withText) =>
@@ -816,7 +953,7 @@ namespace ShotMark.Capture
             double Measure(List<FormattedText?> t)
             {
                 double w = pad * 2;
-                for (int i = 0; i < specs.Count; i++)
+                for (int i = 0; i < specs.Length; i++)
                     w += 12 + 16 + (t[i] != null ? 7 + t[i]!.Width : 0) + 12 + gap + (specs[i].GapBefore ? sep : 0);
                 return w;
             }
@@ -831,8 +968,9 @@ namespace ShotMark.Capture
             }
             double barH = h + pad * 2;
 
-            const string tip = "Arraste as alças para ajustar  ·  Enter: editar  ·  Ctrl+C: copiar  ·  Esc: cancelar  ·  Para ir direto ao editor: Configurações › Geral";
-            var tipText = CreateText(tip, 11.5, MutedText, FontWeight.Normal);
+            // The hint gives way to the description of the button under the mouse.
+            int hovered = _hoverButton >= 0 && _hoverButton < specs.Length ? _hoverButton : -1;
+            var tipText = CreateText(hovered >= 0 ? specs[hovered].Tip : AdjustTip, 11.5, hovered >= 0 ? Brushes.White : MutedText, FontWeight.Normal);
             tipText.MaxTextWidth = Math.Max(60, mon.Width - margin * 2 - 16);
             tipText.MaxLineCount = 1;
             tipText.Trimming = TextTrimming.CharacterEllipsis;
@@ -862,7 +1000,7 @@ namespace ShotMark.Capture
 
             _buttons.Clear();
             double bx = bar.X + pad;
-            for (int i = 0; i < specs.Count; i++)
+            for (int i = 0; i < specs.Length; i++)
             {
                 if (specs[i].GapBefore)
                 {
@@ -873,27 +1011,32 @@ namespace ShotMark.Capture
                 var br = new Rect(bx, bar.Y + pad, bw, h);
                 bool primary = specs[i].Action == CaptureAction.Edit;
                 if (primary) dc.DrawRectangle(AccentBrush, null, br, 7, 7);
-                else if (i == _hoverButton) dc.DrawRectangle(ButtonHover, null, br, 7, 7);
+                else if (i == _hoverButton || i == _pressedButton) dc.DrawRectangle(ButtonHover, null, br, 7, 7);
 
-                var icon = specs[i].Action == null ? CloseIcon : specs[i].Icon;
                 using (dc.PushTransform(Matrix.CreateScale(16 / 24.0, 16 / 24.0) * Matrix.CreateTranslation(br.X + 12, br.Y + (h - 16) / 2)))
                 {
-                    dc.DrawGeometry(null, IconPen, icon);
+                    dc.DrawGeometry(null, IconPen, specs[i].Icon);
                 }
                 if (texts[i] != null) dc.DrawText(texts[i]!, new Point(br.X + 12 + 16 + 7, br.Y + (h - texts[i]!.Height) / 2));
 
-                _buttons.Add((br, specs[i].Action, specs[i].Label, icon));
+                _buttons.Add((br, specs[i].Action));
                 bx += bw + gap;
             }
 
+            var taken = new List<Rect> { bar };
             // Hint on a small backdrop so it stays readable over any screenshot.
             double ty = tipBelow ? bar.Bottom + 6 : bar.Top - tipH;
             if (ty >= mon.Top && ty + tipH <= mon.Bottom)
             {
-                double tx = Math.Max(mon.Left + margin, Math.Min(bar.X, mon.Right - margin - tipText.Width - 16));
-                dc.DrawRectangle(LabelBrush, null, new Rect(tx, ty, tipText.Width + 16, tipH - 4), 6, 6);
+                double tx = hovered >= 0 ? _buttons[hovered].Rect.X : bar.X;
+                tx = Math.Max(mon.Left + margin, Math.Min(tx, mon.Right - margin - tipText.Width - 16));
+                var tipRect = new Rect(tx, ty, tipText.Width + 16, tipH - 4);
+                dc.DrawRectangle(LabelBrush, null, tipRect, 6, 6);
                 dc.DrawText(tipText, new Point(tx + 8, ty + 3));
+                // The whole line, whatever is written in it now: the size label must not jump about.
+                taken.Add(new Rect(mon.X, ty, mon.Width, tipH - 4));
             }
+            DrawSizeLabel(dc, $"{_sel.Width} × {_sel.Height}", r, mon, taken);
         }
 
         /// <summary>Work area (without the taskbar) of the monitor holding the centre of a selection, in units.</summary>
@@ -904,14 +1047,11 @@ namespace ShotMark.Capture
             return ToDip(WorkAreaAt(cx, cy));
         }
 
-        /// <summary>Size label just above the selection, or inside its top edge — always on a visible monitor.</summary>
-        private Point LabelPos(PixelRect sel)
+        /// <summary>The size of the selection, next to it and never under something else.</summary>
+        private void DrawSizeLabel(DrawingContext dc, string text, Rect sel, Rect monitor, IReadOnlyList<Rect> avoid)
         {
-            var r = ToDip(sel);
-            var mon = WorkAreaDip(sel);
-            double y = r.Y - 32 >= mon.Top + 4 ? r.Y - 32 : Math.Max(r.Y, mon.Top) + 6;
-            double x = Math.Max(mon.Left + 4, Math.Min(r.X, mon.Right - 220));
-            return new Point(x, y);
+            var ft = MakeText(text, 12, Brushes.White, FontWeight.SemiBold);
+            DrawLabel(dc, text, SelectionMath.PlaceLabel(sel, monitor, new Size(ft.Width + 18, ft.Height + 10), avoid));
         }
 
         // ---- rendering -----------------------------------------------------------
@@ -930,6 +1070,7 @@ namespace ShotMark.Capture
             }
 
             PixelRect? sel = _dragging ? _drag : Current?.Rect;
+            (string Text, Rect Sel, Rect Monitor)? sizeLabel = null;
             if (sel is PixelRect s)
             {
                 var r = ToDip(s);
@@ -940,7 +1081,7 @@ namespace ShotMark.Capture
                 string label = _dragging || Current == null
                     ? $"{s.Width} × {s.Height}"
                     : $"{Current.Value.Kind}  ·  {s.Width} × {s.Height}" + (_levels.Count > 1 ? $"   ({_level + 1}/{_levels.Count})" : "");
-                DrawLabel(dc, label, LabelPos(s));
+                sizeLabel = (label, r, WorkAreaDip(s));
             }
             else
             {
@@ -954,18 +1095,16 @@ namespace ShotMark.Capture
                 dc.DrawLine(CrosshairPen, new Point(cursor.X, 0), new Point(cursor.X, full.Height));
             }
 
-            if (AppSettings.Current.ShowMagnifier)
-            {
-                DrawMagnifier(dc, cursor);
-            }
-            else
-            {
-                DrawLabel(dc, InfoText(), new Point(cursor.X + 18, cursor.Y + 18));
-            }
-            DrawHelp(dc);
+            var nearCursor = AppSettings.Current.ShowMagnifier
+                ? DrawMagnifier(dc, cursor)
+                : DrawLabel(dc, InfoText(), new Point(cursor.X + 18, cursor.Y + 18));
+            var help = DrawHelp(dc);
+            // Last, clear of the rest: it is what the user is looking at.
+            if (sizeLabel is { } l) DrawSizeLabel(dc, l.Text, l.Sel, l.Monitor, new[] { nearCursor, help });
         }
 
-        private void DrawMagnifier(DrawingContext dc, Point cursor)
+        /// <returns>The area it takes, with its label.</returns>
+        private Rect DrawMagnifier(DrawingContext dc, Point cursor)
         {
             // Keep the magnifier on the monitor under the cursor (not just inside the virtual screen).
             var mon = ToDip(MonitorAt(_curX, _curY));
@@ -1006,6 +1145,7 @@ namespace ShotMark.Capture
                 var swatch = new Rect(Math.Max(box.Right - 18, label.Right + 6), box.Bottom + 10, 14, 14);
                 dc.DrawRectangle(PixelBrush(_curX, _curY), WhitePen, swatch, 3, 3);
             }
+            return box.Union(label);
         }
 
         private string InfoText()
@@ -1042,23 +1182,28 @@ namespace ShotMark.Capture
             return new ImmutableSolidColorBrush(Color.FromRgb(p[2], p[1], p[0]));
         }
 
-        private void DrawHelp(DrawingContext dc)
+        private static readonly (string, string)[] HoverHelp =
         {
-            if (_prompt != null)
-            {
-                DrawPrompt(dc, _prompt);
-                return;
-            }
-            var parts = new[]
-            {
-                ("Arraste", "seleciona região"),
-                ("Clique", "captura o destaque"),
-                ("Roda do mouse", "elemento maior/menor"),
-                ("Enter", "monitor"),
-                ("C", "copia a cor"),
-                ("Esc", "cancelar"),
-            };
+            ("Arraste", "seleciona região"),
+            ("Clique", "captura o destaque"),
+            ("Roda do mouse", "elemento maior/menor"),
+            ("Enter", "monitor"),
+            ("C", "copia a cor"),
+            ("Esc", "cancelar"),
+        };
 
+        private static readonly (string, string)[] DragHelp =
+        {
+            ("Espaço", "move a área"),
+            ("Shift", "quadrado"),
+            ("Botão direito", "desfaz a seleção"),
+        };
+
+        /// <returns>The area it takes.</returns>
+        private Rect DrawHelp(DrawingContext dc)
+        {
+            if (_prompt != null) return DrawPrompt(dc, _prompt);
+            var parts = _dragging ? DragHelp : HoverHelp;
             var texts = parts.Select(p => (Key: MakeText(p.Item1, 12.5, Brushes.White, FontWeight.SemiBold),
                                            Desc: MakeText(p.Item2, 12.5, MutedText, FontWeight.Normal))).ToList();
             const double gap = 22, inner = 6, padX = 16, padY = 9;
@@ -1077,15 +1222,17 @@ namespace ShotMark.Capture
                 dc.DrawText(t.Desc, new Point(x, rect.Y + padY));
                 x += t.Desc.Width + gap;
             }
+            return rect;
         }
 
-        private void DrawPrompt(DrawingContext dc, string text)
+        private Rect DrawPrompt(DrawingContext dc, string text)
         {
             var ft = MakeText(text, 13.5, Brushes.White, FontWeight.SemiBold);
             var primary = ToDip(PrimaryMonitor());
             var rect = new Rect(primary.X + (primary.Width - ft.Width - 36) / 2, primary.Y + 18, ft.Width + 36, ft.Height + 18);
             dc.DrawRectangle(AccentBrush, null, rect, rect.Height / 2, rect.Height / 2);
             dc.DrawText(ft, new Point(rect.X + 18, rect.Y + 9));
+            return rect;
         }
 
         private Rect DrawLabel(DrawingContext dc, string text, Point at)

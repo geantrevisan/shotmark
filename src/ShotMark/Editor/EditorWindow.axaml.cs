@@ -781,30 +781,8 @@ namespace ShotMark.Editor
         }
 
         /// <summary>Shows the save dialog; the returned path always carries one of the offered extensions.</summary>
-        private async Task<string?> PickSavePathAsync(IReadOnlyList<FilePickerFileType> types, int selected, string fileName, string folder)
-        {
-            selected = Math.Max(0, Math.Min(types.Count - 1, selected));
-            var result = await StorageProvider.SaveFilePickerWithResultAsync(new FilePickerSaveOptions
-            {
-                FileTypeChoices = types,
-                SuggestedFileType = types[selected],
-                DefaultExtension = ExtensionOf(types[selected]),
-                SuggestedFileName = fileName,
-                SuggestedStartLocation = await StartFolderAsync(folder),
-                ShowOverwritePrompt = true,
-            });
-            string? path = result.File?.TryGetLocalPath();
-            if (string.IsNullOrEmpty(path)) return null;
-
-            // Some dialogs (GTK, portals) return the name exactly as typed, without the extension of the chosen type.
-            string ext = Path.GetExtension(path).TrimStart('.');
-            bool known = types.Any(t => t.Patterns != null && t.Patterns.Any(p => string.Equals(p.TrimStart('*', '.'), ext, StringComparison.OrdinalIgnoreCase)));
-            if (!known) path += "." + ExtensionOf(result.SelectedFileType ?? types[selected]);
-            return path;
-        }
-
-        private static string ExtensionOf(FilePickerFileType type) =>
-            (type.Patterns?.FirstOrDefault() ?? "*.png").TrimStart('*', '.');
+        private Task<string?> PickSavePathAsync(IReadOnlyList<FilePickerFileType> types, int selected, string fileName, string folder) =>
+            SaveDialog.PickPathAsync(this, types, selected, fileName, folder);
 
         private static FilePickerFileType FileType(string name, params string[] extensions) =>
             new FilePickerFileType(name) { Patterns = extensions.Select(x => "*." + x).ToArray() };
@@ -1428,28 +1406,12 @@ namespace ShotMark.Editor
         {
             var img = Flattened();
             if (img == null || _doc == null) return;
-            var types = new[]
-            {
-                FileType("PNG (*.png)", "png"),
-                FileType("JPEG (*.jpg)", "jpg"),
-                FileType("Bitmap (*.bmp)", "bmp"),
-                FileType("GIF (*.gif)", "gif"),
-                FileType("TIFF (*.tif)", "tif"),
-                FileType("PDF (*.pdf)", "pdf"),
-            };
-            int selected = AppSettings.Current.ExportFormat == "jpg" ? 1 : AppSettings.Current.ExportFormat == "bmp" ? 2 : 0;
-            string? file = await PickSavePathAsync(types, selected, _doc.DisplayName, DefaultDocumentFolder(Environment.SpecialFolder.MyPictures));
+            string? file = await SaveDialog.PickImagePathAsync(this, _doc.DisplayName);
             if (file == null) return;
             try
             {
                 SetStatus("Exportando…");
-                await Task.Run(() =>
-                {
-                    if (string.Equals(Path.GetExtension(file), ".pdf", StringComparison.OrdinalIgnoreCase))
-                        PdfWriter.WriteImage(img, file);
-                    else
-                        ImageUtil.SaveImage(img, file);
-                });
+                await Task.Run(() => SaveDialog.WriteImage(img, file));
                 SetStatus($"Exportado para {file}");
             }
             catch (Exception ex)

@@ -65,6 +65,9 @@ namespace ShotMark.Core
         public HotkeySetting RepeatHotkey { get; set; } = new HotkeySetting(HotkeySetting.ModControl | HotkeySetting.ModShift, 0x52);      // Ctrl+Shift+R
         public HotkeySetting DelayedHotkey { get; set; } = new HotkeySetting(HotkeySetting.ModControl | HotkeySetting.ModShift, 0x44);     // Ctrl+Shift+D
 
+        /// <summary>Copies the text of an area of the screen (OCR). None until the user picks one.</summary>
+        public HotkeySetting OcrHotkey { get; set; } = new HotkeySetting();
+
         // ---- Saída ----
         public string LibraryFolder { get; set; } = DefaultLibraryFolder;
         public bool AutoExport { get; set; }
