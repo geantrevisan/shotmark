@@ -547,7 +547,7 @@ namespace ShotMark.Core
 
         public override string TypeName => "Tarja";
 
-        public override bool AlwaysOpaque => true;
+        [JsonIgnore] public override bool AlwaysOpaque => true;
 
         public override Rect? GetCover() => Area;
 
@@ -575,7 +575,7 @@ namespace ShotMark.Core
 
         public static int NewSeed() => Random.Shared.Next(1, int.MaxValue);
 
-        public override bool AlwaysOpaque => true;
+        [JsonIgnore] public override bool AlwaysOpaque => true;
 
         public override Rect? GetCover() => Area;
 
@@ -1007,7 +1007,7 @@ namespace ShotMark.Core
         private string? _cacheKey;
         private Bitmap? _cacheImage;
 
-        public override bool AlwaysOpaque => true;
+        [JsonIgnore] public override bool AlwaysOpaque => true;
 
         public override void ApplyThickness(double thickness)
         {

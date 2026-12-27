@@ -732,6 +732,38 @@ namespace ShotMark.Services
             canvas.Release();
             expect(doc.Annotations.Count == 1, "Editor: o desenho cancelado foi criado");
 
+            // Esc after dragging the end of a curved arrow gives the same curve back.
+            var arrow = new ArrowAnnotation { X1 = 550, Y1 = 60, X2 = 700, Y2 = 60, Curve = 40 };
+            doc.Annotations.Add(arrow);
+            canvas.Tool = EditorTool.Select;
+            canvas.Select(arrow);
+            canvas.Press(new Point(700, 60));
+            canvas.Drag(new Point(620, 200));
+            canvas.Drag(new Point(560, 220));
+            expect(canvas.CancelGesture() && arrow.X2 == 700 && arrow.Y2 == 60 && arrow.Curve == 40, $"Editor: Esc deformou a seta curva ({arrow.Curve})");
+            canvas.Release();
+
+            // A shortcut in the middle of a drag closes that drag; Esc then has nothing left to take back.
+            canvas.Press(new Point(560, 80));
+            canvas.Drag(new Point(570, 90));
+            canvas.Tool = EditorTool.Rectangle;
+            expect(!canvas.CancelGesture() && history.CanUndo && arrow.X1 == 560, "Editor: trocar de ferramenta no meio de um movimento");
+            canvas.Release();
+            Undo();
+            expect(((ArrowAnnotation)doc.Annotations[1]).X1 == 550, "Editor: desfazer o movimento interrompido");
+            doc.Annotations.RemoveAt(1);
+
+            // A whole-image effect stays selected; the next layer drawn is the one the toolbar changes.
+            var whole = new BlurAnnotation { X2 = 760, Y2 = 520, Locked = true };
+            canvas.AddLayer(whole, atBottom: true);
+            expect(ReferenceEquals(canvas.StyleTargets(true).Single(), whole), "Editor: intensidade do efeito recém-criado");
+            Gesture(600, 400, 650, 450);
+            expect(ReferenceEquals(canvas.StyleTargets(true).Single(), doc.Annotations[^1]), "Editor: a barra ainda age no efeito da imagem inteira");
+            Undo();
+            Undo();
+            box = (PixelateAnnotation)doc.Annotations[0];
+            expect(doc.Annotations.Count == 1 && locked == 0, "Editor: desfazer o efeito da imagem inteira");
+
             // A click on one of several selected layers leaves just that one selected.
             Gesture(20, 20, 120, 90);
             expect(ReferenceEquals(canvas.LastCreated, doc.Annotations[1]) && canvas.StyleTargets(true).Count == 1 && canvas.StyleTargets(false).Count == 0, "Editor: camada recém-criada");

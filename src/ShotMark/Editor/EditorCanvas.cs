@@ -90,6 +90,7 @@ namespace ShotMark.Editor
         private int _handle = -1;
         private bool _handleSnapshotTaken;
         private Point _handleOrigin;
+        private double _curveOrigin;
         private bool _textJustEnded;
         private int? _restartAfter;
         private DateTime _lastNudge;
@@ -162,6 +163,7 @@ namespace ShotMark.Editor
             get => _tool;
             set
             {
+                CommitGesture(); // a shortcut can change the tool with the button still down
                 _tool = value;
                 _drawing = null;
                 _marquee = null;
@@ -559,7 +561,7 @@ namespace ShotMark.Editor
             int y = (int)Math.Round(Math.Max(0, r.Y));
             int w = (int)Math.Round(Math.Min(img.PixelSize.Width, r.Right)) - x;
             int h = (int)Math.Round(Math.Min(img.PixelSize.Height, r.Bottom)) - y;
-            if (w < 2 || h < 2) return;
+            if (w < 2 || h < 2 || (w == img.PixelSize.Width && h == img.PixelSize.Height)) return;
 
             RaiseBefore();
             Document.Image = ImageUtil.Crop(img, new PixelRect(x, y, w, h));
@@ -642,6 +644,14 @@ namespace ShotMark.Editor
         }
 
         private void RaiseBefore()
+        {
+            // Delete, paste, arrow keys… with the button still down: the drag ends here as a step of its own,
+            // or Esc would later take back the wrong step.
+            CommitGesture();
+            AnnounceChange();
+        }
+
+        private void AnnounceChange()
         {
             _lastNudge = default;
             BeforeChange?.Invoke(this, EventArgs.Empty);
@@ -744,6 +754,8 @@ namespace ShotMark.Editor
             bool drag = false;
             bool additive = modifiers.HasFlag(KeyModifiers.Shift) || modifiers.HasFlag(KeyModifiers.Control)
                             || modifiers.HasFlag(KeyModifiers.Meta);
+            // A whole-image effect stays selected after it is added: from here on the toolbar is about the new layer.
+            if (_tool != EditorTool.Select) ClearSelection();
 
             switch (_tool)
             {
@@ -879,12 +891,13 @@ namespace ShotMark.Editor
                 if (!_handleSnapshotTaken)
                 {
                     if (!BeyondThreshold(p, _start)) return;
-                    RaiseBefore();
+                    AnnounceChange();
                     _handleSnapshotTaken = true;
                     // The handles are those of the normalised box: make the corners agree with them (files of
                     // older versions hold boxes drawn from right to left).
                     resizing.EndHandleDrag();
                     _handleOrigin = resizing.GetHandles()[_handle];
+                    _curveOrigin = (resizing as ArrowAnnotation)?.Curve ?? 0;
                 }
                 resizing.DragHandle(_handle, p);
                 InvalidateVisual();
@@ -894,7 +907,7 @@ namespace ShotMark.Editor
                 if (!_moveSnapshotTaken)
                 {
                     if (!BeyondThreshold(p, _start)) return;
-                    RaiseBefore();
+                    AnnounceChange();
                     _moveSnapshotTaken = true;
                 }
                 MoveSelected(p.X - _last.X, p.Y - _last.Y);
@@ -1013,6 +1026,7 @@ namespace ShotMark.Editor
                 if (_handleSnapshotTaken && Selected is Annotation a)
                 {
                     a.DragHandle(_handle, _handleOrigin);
+                    if (a is ArrowAnnotation arrow) arrow.Curve = _curveOrigin; // moving an end changes the bend for good
                     a.EndHandleDrag();
                 }
                 if (_moveSnapshotTaken) MoveSelected(_start.X - _last.X, _start.Y - _last.Y);
@@ -1034,6 +1048,12 @@ namespace ShotMark.Editor
         /// <summary>Rectangle overlap that also counts touching edges and zero-width boxes (a straight line has one).</summary>
         private static bool Touches(Rect a, Rect b) =>
             a.X <= b.Right && b.X <= a.Right && a.Y <= b.Bottom && b.Y <= a.Bottom;
+
+        private void CommitGesture()
+        {
+            FinishGestures();
+            _reduceTo = null;
+        }
 
         private void FinishGestures()
         {

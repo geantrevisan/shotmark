@@ -34,7 +34,7 @@ namespace ShotMark.Editor
 
         private static readonly Dictionary<EditorTool, string> ToolHints = new Dictionary<EditorTool, string>
         {
-            [EditorTool.Select] = "Clique ou arraste um retângulo para selecionar (Shift soma). Duplo clique edita textos. Ctrl+C / Ctrl+V copiam camadas.",
+            [EditorTool.Select] = "Clique ou arraste um retângulo para selecionar (Shift soma). Duplo clique edita textos e passos. Ctrl+C / Ctrl+V copiam camadas.",
             [EditorTool.Arrow] = "Arraste para desenhar uma seta. Shift prende em 45°.",
             [EditorTool.Line] = "Arraste para desenhar uma linha. Shift prende em 45°.",
             [EditorTool.Rectangle] = "Arraste para desenhar um retângulo. Shift: quadrado.",
@@ -364,6 +364,16 @@ namespace ShotMark.Editor
 
         private Bitmap? Flattened() => _doc == null ? null : ImageUtil.Flatten(_doc.Image, _doc.Annotations);
 
+        /// <summary>
+        /// The image for something the user asked for (copy, export, print…). A crop still being adjusted is applied
+        /// first: what was left out on screen must not go along.
+        /// </summary>
+        private Bitmap? FinishedImage()
+        {
+            Surface.ApplyPendingCrop();
+            return Flattened();
+        }
+
         /// <summary>Ctrl+C: selected layers if any, otherwise the whole annotated image.</summary>
         private async void CopySmart()
         {
@@ -421,7 +431,7 @@ namespace ShotMark.Editor
 
         private async void CopyToClipboard()
         {
-            using var img = Flattened();
+            using var img = FinishedImage();
             if (img == null) return;
             bool ok = await ImageClipboard.SetAsync(img);
             if (ok) _layersFallback = null;
@@ -772,7 +782,7 @@ namespace ShotMark.Editor
         /// <summary>Writes the annotated image to a temp PNG and returns its path.</summary>
         private string? ExportTempPng()
         {
-            var img = Flattened();
+            var img = FinishedImage();
             if (img == null || _doc == null) return null;
             string dir = Path.Combine(Path.GetTempPath(), "ShotMark");
             Directory.CreateDirectory(dir);
@@ -854,7 +864,7 @@ namespace ShotMark.Editor
 
         private async void ExportPdf_Click(object? sender, RoutedEventArgs e)
         {
-            var img = Flattened();
+            var img = FinishedImage();
             if (img == null || _doc == null) return;
             string? file = await PickSavePathAsync(new[] { FileType("PDF (*.pdf)", "pdf") }, 0, _doc.DisplayName,
                 DefaultDocumentFolder(Environment.SpecialFolder.MyDocuments));
@@ -1109,7 +1119,7 @@ namespace ShotMark.Editor
 
         private void PinToScreen()
         {
-            var img = Flattened();
+            var img = FinishedImage();
             if (img == null) return;
             var pin = new PinWindow(img);
             pin.Show();
@@ -1120,7 +1130,7 @@ namespace ShotMark.Editor
 
         private async void PrintImage()
         {
-            var img = Flattened();
+            var img = FinishedImage();
             if (img == null || _doc == null) return;
             var outcome = await PrintService.PrintAsync(this, img, _doc.DisplayName);
             if (outcome == PrintOutcome.Sent) SetStatus("Enviado para a impressora.");
@@ -1470,6 +1480,7 @@ namespace ShotMark.Editor
         private void Save_Click(object? sender, RoutedEventArgs e)
         {
             if (_doc == null) return;
+            Surface.ApplyPendingCrop();
             _dirty = true;
             SaveCurrent(showStatus: true);
         }
@@ -1478,7 +1489,7 @@ namespace ShotMark.Editor
 
         private async void Export()
         {
-            var img = Flattened();
+            var img = FinishedImage();
             if (img == null || _doc == null) return;
             var types = new[]
             {
@@ -1759,7 +1770,8 @@ namespace ShotMark.Editor
                 return;
             }
 
-            if (Surface.Tool == EditorTool.Crop && (e.Key == Key.Escape || (e.Key == Key.Enter && Surface.PendingCrop != null)))
+            if (Surface.Tool == EditorTool.Crop && (e.Key == Key.Escape
+                || (e.Key == Key.Enter && Surface.PendingCrop != null && !ReferenceEquals(e.Source, CropCancelButton))))
             {
                 if (e.Key == Key.Escape) SelectTool(EditorTool.Select);
                 else Surface.ApplyPendingCrop();
