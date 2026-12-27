@@ -29,8 +29,7 @@ namespace ShotMark.Services
         {
             try
             {
-                string dir = Path.Combine(Path.GetTempPath(), "ShotMark");
-                Directory.CreateDirectory(dir);
+                string dir = TempFolder.Root;
                 string name = string.Concat((documentName ?? "").Split(Path.GetInvalidFileNameChars())).Trim();
                 if (name.Length == 0) name = "Captura";
 

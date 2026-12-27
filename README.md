@@ -57,7 +57,7 @@ sudo apt install ffmpeg tesseract-ocr tesseract-ocr-por wl-clipboard
 ```
 
 - **Print Screen no GNOME/KDE:** o ambiente costuma reservar a tecla para a própria captura. Remova o atalho do sistema (GNOME: *Configurações › Teclado › Atalhos › Capturas de tela*; KDE: *Atalhos › Spectacle*) ou use **Ctrl+Shift+X**.
-- **Wayland:** o Wayland não permite atalhos globais nem enxergar as janelas de outros programas. A captura usa o portal do sistema (pode pedir permissão) e a detecção de janelas/elementos fica desligada. Crie um atalho de teclado no seu ambiente apontando para `ShotMark --capture` (também aceita `--window` e `--fullscreen`). Se o app já estiver aberto, o comando só pede a captura para ele.
+- **Wayland:** o Wayland não permite atalhos globais nem enxergar as janelas de outros programas. A captura usa o portal do sistema (pode pedir permissão) e a detecção de janelas/elementos fica desligada. Crie um atalho de teclado nas configurações do seu ambiente com o comando `~/.local/share/ShotMark/ShotMark --capture` (também aceita `--window` e `--fullscreen`); em *Configurações › Atalhos* o ShotMark mostra o comando com o caminho completo, pronto para copiar. Se o app já estiver aberto, o comando só pede a captura para ele. A gravação de tela só funciona no Wayland com o `grim` (até 10 quadros por segundo) e a captura com rolagem não funciona; para as duas, use uma sessão X11.
 - A bandeja precisa de um ambiente com suporte a ícones de status (no GNOME, a extensão *AppIndicator*).
 
 ### macOS
@@ -66,6 +66,7 @@ Requer macOS 12 ou mais novo.
 
 - O app não tem assinatura da Apple. Na primeira vez, clique com o botão direito no `ShotMark.app` › **Abrir** (ou rode `xattr -dr com.apple.quarantine /Applications/ShotMark.app`).
 - Dê as permissões em *Ajustes do Sistema › Privacidade e Segurança*: **Gravação de Tela** (obrigatória para capturar) e **Acessibilidade** (detecção de elementos, captura com rolagem). Depois de conceder, abra o ShotMark de novo.
+- Depois de uma atualização, o macOS pode ignorar as permissões antigas mesmo mostrando o ShotMark ativado. Nesse caso, selecione-o na lista, remova com o botão **–** e adicione o aplicativo de novo.
 - Não existe tecla Print Screen no Mac: o ShotMark usa **F13** no lugar dela, além de **Ctrl+Shift+X**.
 - O OCR usa o Vision do próprio macOS. Para gravar MP4 instale o `ffmpeg` (`brew install ffmpeg`); sem ele, só GIF.
 
@@ -88,7 +89,7 @@ dotnet publish src/ShotMark -c Release -r linux-x64 --self-contained true -p:Pub
 dotnet publish src/ShotMark -c Release -r osx-arm64 --self-contained true -p:PublishSingleFile=true -o publish
 ```
 
-Outras opções de linha de comando: `--tray` (abre só na bandeja), `--capture`, `--window`, `--fullscreen` e `--platform-test` (mostra o que o backend do sistema conseguiu detectar: monitores, janelas, OCR, gravação, atalhos).
+`ShotMark arquivo.smk` (ou uma imagem) abre o arquivo no editor; é o que o *Abrir com* do sistema usa. Outras opções de linha de comando: `--tray` (abre só na bandeja), `--capture`, `--window`, `--fullscreen` e `--platform-test` (mostra o que o backend do sistema conseguiu detectar: monitores, janelas, OCR, gravação, atalhos).
 
 ## Configurações (engrenagem no editor, Ctrl+, ou menu da bandeja)
 
@@ -186,7 +187,7 @@ Outros atalhos:
 - Duplo clique em um texto (com a ferramenta Selecionar) para editá-lo
 - Arraste imagens ou arquivos `.smk` para a janela para abri-los
 
-O botão **Extrair texto (OCR)** usa o OCR do sistema: `Windows.Media.Ocr` no Windows, Vision no macOS e o `tesseract` no Linux. O texto reconhecido é copiado para a área de transferência.
+O botão **Extrair texto (OCR)** usa o OCR do sistema: `Windows.Media.Ocr` no Windows, Vision no macOS e o `tesseract` no Linux. O texto reconhecido é copiado para a área de transferência. O que estiver coberto por pixelização, desfoque ou uma forma preenchida não é lido, nem aqui nem na busca da biblioteca.
 
 ## Onde ficam as capturas
 
@@ -203,7 +204,7 @@ Para gerar um PNG/JPG final, use **Exportar** ou **Copiar**.
 ## Gerar o instalador
 
 - **Windows (local):** `build-installer.cmd 1.2.1` gera em `dist\` o ZIP portátil, o `SHA256SUMS.txt` e, se o [Inno Setup 6](https://jrsoftware.org/isinfo.php) estiver instalado (`winget install JRSoftware.InnoSetup`), o `ShotMark-Setup-1.2.1.exe`.
-- **Linux / macOS (local):** `./build-unix.sh 1.2.1 linux-x64` gera `dist/ShotMark-1.2.1-linux-x64.tar.gz`; `./build-unix.sh 1.2.1 osx-arm64` (rodando num Mac) gera `dist/ShotMark-1.2.1-macos-arm64.zip` com o `ShotMark.app`.
+- **Linux / macOS (local):** `./build-unix.sh 1.2.1 linux-x64` gera `dist/ShotMark-1.2.1-linux-x64.tar.gz`; `./build-unix.sh 1.2.1 osx-arm64` (rodando num Mac) gera `dist/ShotMark-1.2.1-macos-arm64.zip` com o `ShotMark.app`. Com `CODESIGN_IDENTITY="nome do certificado"`, o app é assinado com ele em vez da assinatura ad-hoc, e as permissões do macOS sobrevivem às atualizações.
 - **GitHub (automático):** ao enviar uma tag de versão, o GitHub Actions compila nos três sistemas, gera o instalador do Windows, os pacotes de Linux (x64 e arm64) e macOS (Apple Silicon e Intel) e os checksums, e publica a release:
 
 ```

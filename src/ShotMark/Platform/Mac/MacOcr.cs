@@ -193,7 +193,7 @@ namespace ShotMark.Platform.Mac
 
         private static string RecognizeWithTesseract(string tesseract, Bitmap image)
         {
-            string file = Path.Combine(Path.GetTempPath(), "shotmark-ocr-" + Guid.NewGuid().ToString("N") + ".png");
+            string file = TempFolder.NewFile("ocr", ".png");
             try
             {
                 File.WriteAllBytes(file, ImageUtil.EncodePngFast(image));

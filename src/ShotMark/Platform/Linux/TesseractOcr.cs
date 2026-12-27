@@ -39,7 +39,7 @@ namespace ShotMark.Platform.Linux
         private static string Recognize(string tesseract, byte[] png)
         {
             string languages = PickLanguages(tesseract);
-            string file = Path.Combine(Path.GetTempPath(), "shotmark-ocr-" + Guid.NewGuid().ToString("N") + ".png");
+            string file = TempFolder.NewFile("ocr", ".png");
             try
             {
                 File.WriteAllBytes(file, png);

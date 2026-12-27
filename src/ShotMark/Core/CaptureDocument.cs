@@ -1,10 +1,12 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Avalonia.Media.Imaging;
@@ -28,6 +30,24 @@ namespace ShotMark.Core
         public string? FilePath { get; set; }
 
         public string DisplayName => FilePath != null ? Path.GetFileNameWithoutExtension(FilePath) : "Nova captura";
+
+        /// <summary>What the searchable text of this capture was read from (see Services.TextIndexer); null = not read yet.</summary>
+        internal (Bitmap Image, string Covers)? IndexedFrom { get; set; }
+    }
+
+    /// <summary>
+    /// The project file could not be replaced (another program holds it), so the edits went to a copy beside it.
+    /// The document is still unsaved as far as its own file is concerned; the message is written for the user.
+    /// </summary>
+    public sealed class SavedToCopyException : IOException
+    {
+        public SavedToCopyException(string path, string copyPath, Exception inner)
+            : base($"\"{Path.GetFileName(path)}\" está em uso por outro programa. As alterações foram guardadas em \"{Path.GetFileName(copyPath)}\".", inner)
+        {
+            CopyPath = copyPath;
+        }
+
+        public string CopyPath { get; }
     }
 
     public static class AnnotationSerializer
@@ -79,6 +99,12 @@ namespace ShotMark.Core
         private static readonly List<PendingWrite> Pending = new List<PendingWrite>();
         private static Task _lastWrite = Task.CompletedTask;
 
+        /// <summary>
+        /// Raised on the UI thread by <see cref="SaveAsync"/> before anything is written: the text index drops
+        /// what was read from a picture that is about to be cropped or redacted.
+        /// </summary>
+        internal static event Action<CaptureDocument>? Saving;
+
         /// <summary>True while the file is queued or being written (it may not exist on disk yet).</summary>
         public static bool IsPending(string path)
         {
@@ -119,6 +145,7 @@ namespace ShotMark.Core
                 Preview = ImageUtil.FlattenPreview(doc.Image, doc.Annotations, 360),
             };
             doc.FilePath = path;
+            Saving?.Invoke(doc);
 
             lock (Gate)
             {
@@ -150,21 +177,76 @@ namespace ShotMark.Core
 
             // Write to a temp file first so a crash never leaves a half-written project.
             string temp = path + ".tmp";
-            using (var fs = File.Create(temp))
-            using (var zip = new ZipArchive(fs, ZipArchiveMode.Create))
+            try
             {
-                WriteEntry(zip, ImageEntry, imageBytes, CompressionLevel.NoCompression);
-                WriteEntry(zip, ManifestEntry, write.Manifest, CompressionLevel.Optimal);
-                WriteEntry(zip, PreviewEntry, previewBytes, CompressionLevel.NoCompression);
+                using (var fs = File.Create(temp))
+                using (var zip = new ZipArchive(fs, ZipArchiveMode.Create))
+                {
+                    WriteEntry(zip, ImageEntry, imageBytes, CompressionLevel.NoCompression);
+                    WriteEntry(zip, ManifestEntry, write.Manifest, CompressionLevel.Optimal);
+                    WriteEntry(zip, PreviewEntry, previewBytes, CompressionLevel.NoCompression);
+                }
+
+                try
+                {
+                    // About 2 s in all: the UI thread may be waiting (closing the editor, leaving the app).
+                    SafeFile.Retry(() => File.Move(temp, path, overwrite: true), 100, 200, 400, 600, 700);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // Never written in place: that could destroy the original picture halfway.
+                    string copy = CopyFor(path);
+                    File.Move(temp, copy, overwrite: true);
+                    Copies[path] = (copy, File.GetLastWriteTimeUtc(copy));
+                    throw new SavedToCopyException(path, copy, ex);
+                }
+                DropCopy(path);
             }
-            File.Move(temp, path, overwrite: true);
+            finally
+            {
+                SafeFile.TryDelete(temp);
+            }
+        }
+
+        /// <summary>Files whose last edits had to go to a copy, and when it was written. Used by the writer task only.</summary>
+        private static readonly Dictionary<string, (string Path, DateTime Written)> Copies =
+            new Dictionary<string, (string, DateTime)>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>The same copy is reused while the file stays blocked, instead of leaving one per attempt.</summary>
+        private static string CopyFor(string path)
+        {
+            if (Copies.TryGetValue(path, out var known)) return known.Path;
+            return NewCopyPath(path);
+        }
+
+        /// <summary>A free name beside the file: "x (recuperado).smk", "x (recuperado 2).smk"…</summary>
+        internal static string NewCopyPath(string path)
+        {
+            string stem = Path.Combine(Path.GetDirectoryName(path) ?? "", Path.GetFileNameWithoutExtension(path));
+            string copy = $"{stem} (recuperado){Extension}";
+            for (int i = 2; File.Exists(copy); i++) copy = $"{stem} (recuperado {i}){Extension}";
+            return copy;
+        }
+
+        /// <summary>The file itself is up to date again: the copy goes away, unless the user has worked on it.</summary>
+        private static void DropCopy(string path)
+        {
+            if (!Copies.Remove(path, out var copy)) return;
+            try
+            {
+                if (File.GetLastWriteTimeUtc(copy.Path) == copy.Written) File.Delete(copy.Path);
+            }
+            catch (Exception)
+            {
+                // A spare copy does no harm.
+            }
         }
 
         /// <summary>Reads a project file. Safe to call from a background thread.</summary>
         public static CaptureDocument Load(string path)
         {
             if (IsPending(path)) FlushPending();
-            using var fs = File.OpenRead(path);
+            using var fs = SafeFile.OpenShared(path);
             using var zip = new ZipArchive(fs, ZipArchiveMode.Read);
 
             var imageEntry = zip.GetEntry(ImageEntry) ?? throw new InvalidDataException("Arquivo .smk sem imagem.");
@@ -193,15 +275,48 @@ namespace ShotMark.Core
                     doc.Annotations = manifest.Annotations ?? new List<Annotation>();
                 }
             }
+            doc.IndexedFrom = (image, Redaction.Key(doc.Annotations));
             return doc;
         }
 
-        public static Bitmap? LoadPreview(string path, int decodeWidth)
+        /// <summary>Only the annotations of a project file (the picture is not read).</summary>
+        internal static List<Annotation> LoadAnnotations(string path)
+        {
+            using var fs = SafeFile.OpenShared(path);
+            using var zip = new ZipArchive(fs, ZipArchiveMode.Read);
+            var entry = zip.GetEntry(ManifestEntry);
+            if (entry == null) return new List<Annotation>();
+            using var s = entry.Open();
+            using var reader = new StreamReader(s, Encoding.UTF8);
+            return JsonSerializer.Deserialize<Manifest>(reader.ReadToEnd(), AnnotationSerializer.Options)?.Annotations ?? new List<Annotation>();
+        }
+
+        /// <summary>True for a whole project file (not one cut short while it was being written).</summary>
+        internal static bool IsComplete(string path)
         {
             try
             {
-                using var fs = File.OpenRead(path);
+                using var fs = SafeFile.OpenShared(path);
+                using var zip = new ZipArchive(fs, ZipArchiveMode.Read); // the directory of a zip is at its end
+                return zip.GetEntry(ImageEntry) != null && zip.GetEntry(ManifestEntry) != null;
+            }
+            catch (InvalidDataException)
+            {
+                return false;
+            }
+        }
+
+        public static Bitmap? LoadPreview(string path, int decodeWidth) => LoadPreview(path, decodeWidth, out _);
+
+        /// <param name="created">When the capture was taken (local time), if the file tells.</param>
+        internal static Bitmap? LoadPreview(string path, int decodeWidth, out DateTime? created)
+        {
+            created = null;
+            try
+            {
+                using var fs = SafeFile.OpenShared(path);
                 using var zip = new ZipArchive(fs, ZipArchiveMode.Read);
+                created = ReadCreated(zip);
                 var entry = zip.GetEntry(PreviewEntry) ?? zip.GetEntry(ImageEntry);
                 if (entry == null) return null;
 
@@ -216,6 +331,23 @@ namespace ShotMark.Core
             {
                 return null;
             }
+        }
+
+        private static readonly Regex CreatedPattern = new Regex("\"createdUtc\"\\s*:\\s*\"([^\"]+)\"", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        /// <summary>The date is at the start of the manifest: the annotations after it (possibly megabytes) are not parsed.</summary>
+        private static DateTime? ReadCreated(ZipArchive zip)
+        {
+            var entry = zip.GetEntry(ManifestEntry);
+            if (entry == null) return null;
+            using var s = entry.Open();
+            var head = new byte[512];
+            int length = s.ReadAtLeast(head, head.Length, throwOnEndOfStream: false);
+            var match = CreatedPattern.Match(Encoding.UTF8.GetString(head, 0, length));
+            if (!match.Success || !DateTime.TryParse(match.Groups[1].Value, CultureInfo.InvariantCulture,
+                    DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var utc) || utc.Year < 2000)
+                return null;
+            return utc.ToLocalTime();
         }
 
         private static void WriteEntry(ZipArchive zip, string name, byte[] data, CompressionLevel level)

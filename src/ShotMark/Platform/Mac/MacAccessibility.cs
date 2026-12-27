@@ -39,8 +39,15 @@ namespace ShotMark.Platform.Mac
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData, Environment.SpecialFolderOption.Create), "ShotMark", "accessibility-prompted");
 
         /// <summary>
-        /// Shows the system dialog that adds ShotMark to Privacy › Accessibility. Done a single time
-        /// (remembered across runs) so the capture overlay is never interrupted again.
+        /// The app has no Apple signature, so macOS ties a permission to one exact build: after an update the list
+        /// still shows ShotMark turned on, but that entry belongs to the old version.
+        /// </summary>
+        public const string StaleEntryHint =
+            "\n\nSe o ShotMark já aparece ativado nessa lista, a permissão é de uma versão anterior: selecione-o, remova com o botão \"–\" e adicione o aplicativo de novo.";
+
+        /// <summary>
+        /// Shows the system dialog that adds ShotMark to Privacy › Accessibility. Done a single time per version
+        /// (remembered across runs) so the capture overlay is never interrupted again; an update loses the permission.
         /// </summary>
         public static void PromptOnce()
         {
@@ -49,9 +56,10 @@ namespace ShotMark.Platform.Mac
             try
             {
                 string marker = PromptMarker;
-                if (File.Exists(marker)) return;
+                string version = UpdateService.Format(UpdateService.CurrentVersion);
+                if (File.Exists(marker) && File.ReadAllText(marker).Trim() == version) return;
                 Directory.CreateDirectory(Path.GetDirectoryName(marker)!);
-                File.WriteAllText(marker, DateTime.Now.ToString("s", CultureInfo.InvariantCulture));
+                File.WriteAllText(marker, version);
 
                 using var pool = ObjC.Pool.Create();
                 // kAXTrustedCheckOptionPrompt is the CFString "AXTrustedCheckOptionPrompt".

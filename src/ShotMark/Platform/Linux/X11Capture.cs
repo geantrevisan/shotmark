@@ -59,7 +59,7 @@ namespace ShotMark.Platform.Linux
         {
             X11Errors.Clear();
             XImage* image = XGetImage(Display, Root, clip.X, clip.Y, (uint)clip.Width, (uint)clip.Height, AllPlanes, ZPixmap);
-            if (image == null) return;
+            if (image == null) throw new InvalidOperationException($"XGetImage falhou (erro {X11Errors.LastError}).");
             try
             {
                 Convert(image, dst, dstWidth, dx, dy);

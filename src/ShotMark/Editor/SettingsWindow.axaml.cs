@@ -9,6 +9,7 @@ using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.LogicalTree;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using ShotMark.Core;
@@ -42,6 +43,7 @@ namespace ShotMark.Editor
             // Designed for 860×620; shrink (never grow) on small screens or high display scaling.
             WindowFit.SizeToMonitor(this, 0.92, 0.9, 860, 620);
             AdaptToSystem();
+            ExplainSystemShortcuts();
             BuildColorPicker();
             _ready = true;
             Load(_working);
@@ -87,6 +89,26 @@ namespace ShotMark.Editor
                 IndexTextDesc.Text += " Requer o tesseract instalado no sistema.";
                 FpsDesc.Text += " A gravação em vídeo (MP4) requer o ffmpeg instalado no sistema.";
             }
+        }
+
+        /// <summary>
+        /// Where the system does not let programs have global hotkeys (Wayland), the fields would do nothing: the page
+        /// shows the commands to put in a shortcut of the system instead.
+        /// </summary>
+        private void ExplainSystemShortcuts()
+        {
+            if (PlatformServices.Current.SupportsGlobalHotkeys) return;
+            PrintScreenDesc.Text = "Não disponível nesta sessão (Wayland): crie um atalho nas configurações do sistema. Veja a página Atalhos.";
+            UsePrintScreen.IsEnabled = false;
+            for (int i = 1; i < PageHotkeys.Children.Count; i++) PageHotkeys.Children[i].IsVisible = false; // all but the title
+            PageHotkeys.Children.Insert(1, SystemShortcutCard.Create(this));
+        }
+
+        /// <summary>Opens a page by the Tag of its button.</summary>
+        public void ShowPage(string tag)
+        {
+            var nav = this.GetLogicalDescendants().OfType<RadioButton>().FirstOrDefault(r => r.Tag as string == tag);
+            if (nav != null) nav.IsChecked = true;
         }
 
         // ---- load / store ----------------------------------------------------------

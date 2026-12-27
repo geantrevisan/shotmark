@@ -26,7 +26,7 @@ case "$RID" in
     rm -rf "publish/stage-$RID" && mkdir -p "$STAGE"
     cp "$OUT/ShotMark" "$STAGE/ShotMark"
     chmod +x "$STAGE/ShotMark"
-    cp installer/shotmark.png installer/linux/shotmark.desktop installer/linux/install.sh "$STAGE/"
+    cp installer/shotmark.png installer/linux/shotmark.desktop installer/linux/shotmark-mime.xml installer/linux/install.sh "$STAGE/"
     FILE="dist/ShotMark-$VERSION-linux-$ARCH.tar.gz"
     tar -C "publish/stage-$RID" -czf "$FILE" ShotMark
     ;;
@@ -47,8 +47,10 @@ case "$RID" in
       iconutil -c icns "$SET" -o "$APP/Contents/Resources/ShotMark.icns"
       rm -rf "$SET"
     fi
-    # Assinatura ad-hoc: sem ela o macOS não guarda as permissões (Gravação de Tela, Acessibilidade).
-    command -v codesign >/dev/null 2>&1 && codesign --force --deep -s - "$APP"
+    # Sem assinatura o macOS não guarda as permissões (Gravação de Tela, Acessibilidade). Com a assinatura
+    # ad-hoc (-) elas valem só para esta compilação e se perdem a cada atualização; com uma identidade fixa
+    # (Developer ID ou certificado próprio) em CODESIGN_IDENTITY, continuam valendo.
+    command -v codesign >/dev/null 2>&1 && codesign --force --deep -s "${CODESIGN_IDENTITY:--}" "$APP"
     FILE="dist/ShotMark-$VERSION-macos-$ARCH.zip"
     rm -f "$FILE"
     if command -v ditto >/dev/null 2>&1; then

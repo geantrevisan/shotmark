@@ -510,7 +510,7 @@ namespace ShotMark.Core
 
         public static Bitmap LoadFile(string path)
         {
-            using var fs = File.OpenRead(path);
+            using var fs = SafeFile.OpenShared(path);
             return Decode(fs);
         }
 
@@ -579,7 +579,35 @@ namespace ShotMark.Core
             {
                 handle.Free();
             }
-            return pixels;
+            return Orient(pixels, ref width, ref height, codec.EncodedOrigin);
+        }
+
+        /// <summary>Phone photos are stored as the sensor saw them, with a note (EXIF) on how to turn them upright.</summary>
+        internal static byte[] Orient(byte[] src, ref int width, ref int height, SKEncodedOrigin origin)
+        {
+            if (origin is SKEncodedOrigin.TopLeft or SKEncodedOrigin.Default) return src;
+            int w = width, h = height;
+            // The names tell which side of the scene the first row and the first column of the file hold.
+            bool swap = origin is SKEncodedOrigin.LeftTop or SKEncodedOrigin.RightTop or SKEncodedOrigin.RightBottom or SKEncodedOrigin.LeftBottom;
+            bool fromRight = origin is SKEncodedOrigin.TopRight or SKEncodedOrigin.BottomRight or SKEncodedOrigin.RightTop or SKEncodedOrigin.RightBottom;
+            bool fromBottom = origin is SKEncodedOrigin.BottomRight or SKEncodedOrigin.BottomLeft or SKEncodedOrigin.RightBottom or SKEncodedOrigin.LeftBottom;
+            int nw = swap ? h : w, nh = swap ? w : h;
+            var dst = new byte[src.Length];
+            var from = MemoryMarshal.Cast<byte, uint>(src.AsSpan());
+            var to = MemoryMarshal.Cast<byte, uint>(dst.AsSpan());
+            for (int y = 0; y < h; y++)
+            {
+                for (int x = 0; x < w; x++)
+                {
+                    int nx = swap ? y : x, ny = swap ? x : y;
+                    if (fromRight) nx = nw - 1 - nx;
+                    if (fromBottom) ny = nh - 1 - ny;
+                    to[ny * nw + nx] = from[y * w + x];
+                }
+            }
+            width = nw;
+            height = nh;
+            return dst;
         }
 
         private static SKBitmap ToSkBitmap(byte[] bgra, int w, int h, SKAlphaType alpha = SKAlphaType.Unpremul)

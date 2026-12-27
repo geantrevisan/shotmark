@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Pipes;
+using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Avalonia;
@@ -118,7 +120,11 @@ namespace ShotMark
                 return;
             }
 
-            IndexLibraryBacklog();
+            if (AppSettings.LoadProblem != null) Settings.Save(); // the file may be readable by now, or needs its bad parts replaced
+            TextIndexer.Start();
+            CleanUpLeftovers();
+            ExitCleanlyOnSignals();
+            ListenForOpenedFiles();
             _desktop!.ShutdownRequested += (_, _) => OnExit();
             _desktop.Exit += (_, _) => OnExit();
 
@@ -145,13 +151,92 @@ namespace ShotMark
                 if (trayOnly) Notify(TrayHint());
                 else ShowEditor();
             }
+            if (AppSettings.LoadProblem is string settingsProblem) Notify(settingsProblem, warning: true);
+            else if (!Platform.SupportsGlobalHotkeys) ExplainSystemShortcuts();
 
             StartUpdateChecks();
-            AnnounceNewVersion();
+            if (AppSettings.LoadProblem == null) AnnounceNewVersion(); // it would take the place of the warning
+        }
+
+        /// <summary>Where the system does not allow global hotkeys (Wayland): says once how to get the same result.</summary>
+        private void ExplainSystemShortcuts()
+        {
+            if (Settings.SystemShortcutHintShown) return;
+            Settings.SystemShortcutHintShown = true;
+            Settings.Save();
+            Notify("Nesta sessão (Wayland) os programas não podem ter atalhos globais. Crie um atalho nas configurações do sistema: " +
+                   "clique aqui para ver o comando.", onClick: () => ShowSettings("Hotkeys"));
+        }
+
+        /// <summary>Files left by a crash and old temporary images, a few seconds after the start.</summary>
+        private async void CleanUpLeftovers()
+        {
+            try
+            {
+                await Task.Delay(4000);
+                var recovered = await Task.Run(() =>
+                {
+                    TempFolder.DeleteOld();
+                    return Library.RecoverLeftovers();
+                });
+                if (recovered.Count == 0) return;
+                Log.Info("Capturas recuperadas: " + string.Join(", ", recovered));
+                _editor?.RefreshLibraryPublic();
+                Notify(recovered.Count == 1
+                    ? $"Uma captura que não tinha terminado de ser salva foi recuperada: {Path.GetFileName(recovered[0])}"
+                    : $"{recovered.Count} capturas que não tinham terminado de ser salvas foram recuperadas. Elas estão na biblioteca.", warning: true);
+            }
+            catch (Exception ex)
+            {
+                Log.Error("Limpar arquivos antigos", ex);
+            }
+        }
+
+        private readonly List<IDisposable> _signals = new List<IDisposable>();
+
+        /// <summary>
+        /// Logging out, shutting down or closing the terminal ends the app with a signal on Linux and macOS, which
+        /// by default kills it on the spot: the last edit and a recording in progress would be lost.
+        /// (Windows asks through ShutdownRequested.)
+        /// </summary>
+        private void ExitCleanlyOnSignals()
+        {
+            if (OperatingSystem.IsWindows()) return;
+            int asked = 0;
+            foreach (var signal in new[] { PosixSignal.SIGTERM, PosixSignal.SIGINT, PosixSignal.SIGHUP })
+            {
+                _signals.Add(PosixSignalRegistration.Create(signal, context =>
+                {
+                    context.Cancel = true;
+                    if (Interlocked.Exchange(ref asked, 1) != 0)
+                    {
+                        // A session that ends may send two different signals; only Ctrl+C again means "right now".
+                        if (signal == PosixSignal.SIGINT) Environment.Exit(1);
+                        return;
+                    }
+                    Log.Info($"Encerrando a pedido do sistema ({signal}).");
+                    var started = new ManualResetEventSlim();
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        started.Set();
+                        ExitApp();
+                    }, DispatcherPriority.Send);
+                    // A hung interface must not hold the session; once it answers, a recording gets time to be finished.
+                    new Thread(() =>
+                    {
+                        if (started.Wait(5000)) Thread.Sleep(25000);
+                        Log.Info("O ShotMark não encerrou a tempo e foi interrompido.");
+                        Environment.Exit(1);
+                    })
+                    { IsBackground = true, Name = "ShotMark exit" }.Start();
+                }));
+            }
         }
 
         private string TrayHint()
         {
+            if (!Platform.SupportsGlobalHotkeys)
+                return "O ShotMark está na bandeja. Clique no ícone para capturar, ou crie um atalho nas configurações do sistema (veja Configurações › Atalhos).";
             string key = _printHookActive ? "Aperte Print Screen para capturar." : $"Use {Settings.RegionHotkey} para capturar.";
             return "O ShotMark está na bandeja. " + key;
         }
@@ -162,7 +247,34 @@ namespace ShotMark
             if (HasArg(args, "--capture")) { StartRegionCapture(); return true; }
             if (HasArg(args, "--window")) { CaptureActiveWindow(); return true; }
             if (HasArg(args, "--fullscreen")) { StartFullScreenCapture(); return true; }
-            return false;
+            return OpenFileArgument(args);
+        }
+
+        /// <summary>"Open with ShotMark": a project or image given on the command line opens in the editor.</summary>
+        private bool OpenFileArgument(string[] args)
+        {
+            string? file = Array.Find(args, a => a.Length > 0 && a[0] != '-');
+            if (file == null) return false;
+            var editor = ShowEditor();
+            if (File.Exists(file)) editor.OpenFile(Path.GetFullPath(file));
+            else Notify("Arquivo não encontrado: " + file, warning: true);
+            return true;
+        }
+
+        /// <summary>The running copy has another current folder: files go to it with their full path.</summary>
+        private static string[] WithFullPaths(string[] args) =>
+            args.Select(a => a.Length > 0 && a[0] != '-' && File.Exists(a) ? Path.GetFullPath(a) : a).ToArray();
+
+        /// <summary>macOS does not pass files on the command line, it sends them to the app (also while it is running).</summary>
+        private void ListenForOpenedFiles()
+        {
+            if (TryGetFeature(typeof(IActivatableLifetime)) is not IActivatableLifetime activatable) return;
+            activatable.Activated += (_, e) =>
+            {
+                if (e is not FileActivatedEventArgs opened) return;
+                string? file = opened.Files.Select(f => f.TryGetLocalPath()).FirstOrDefault(p => !string.IsNullOrEmpty(p));
+                if (file != null) Dispatcher.UIThread.Post(() => OpenFileArgument(new[] { file }));
+            };
         }
 
         private static string PlatformSelfTest()
@@ -211,7 +323,7 @@ namespace ShotMark
                 using var pipe = new NamedPipeClientStream(".", PipeName, PipeDirection.Out);
                 pipe.Connect(400);
                 using var writer = new StreamWriter(pipe);
-                writer.WriteLine(string.Join("\t", args));
+                writer.WriteLine(string.Join("\t", WithFullPaths(args)));
                 writer.Flush();
                 return true;
             }
@@ -279,7 +391,10 @@ namespace ShotMark
 
         private bool _settingsOpen;
 
-        private async void ShowSettings()
+        private void ShowSettings() => ShowSettings(null);
+
+        /// <param name="page">Page to show first (the Tag of its button), null for the usual one.</param>
+        private async void ShowSettings(string? page)
         {
             if (_settingsOpen) return;
             _settingsOpen = true;
@@ -287,6 +402,7 @@ namespace ShotMark
             {
                 var owner = _editor != null && _editor.IsVisible ? _editor : null;
                 var win = new SettingsWindow { Icon = AppIcon.Window };
+                if (page != null) win.ShowPage(page);
                 var result = await win.ShowAsync(owner);
                 if (result != null)
                 {
@@ -423,7 +539,7 @@ namespace ShotMark
             var failed = new List<string>();
             _takenHotkeys.Clear();
             _hotkeyRetry?.Stop();
-            if (_hotkeys == null) return failed;
+            if (_hotkeys == null || !Platform.SupportsGlobalHotkeys) return failed; // nothing to register nor to try again
 
             bool TryRegister(HotkeySetting h, Action action)
             {
@@ -790,6 +906,7 @@ namespace ShotMark
                 {
                     Log.Error("Salvar na biblioteca", ex);
                     if (doc.FilePath != null && !File.Exists(doc.FilePath)) doc.FilePath = null; // an edit saves it anew
+                    _editor?.MarkUnsaved(doc); // or the capture would be lost with the next one: the editor thinks it is in the library
                     problem = "Não foi possível salvar na biblioteca: " + ex.Message;
                 }
 
@@ -816,7 +933,6 @@ namespace ShotMark
                     Notify($"{(copy ? "Captura copiada" : "Captura salva")} ({image.PixelSize.Width} × {image.PixelSize.Height}). Clique aqui para editar." +
                            (exported != null ? $"\nArquivo: {Path.GetFileName(exported)}" : ""));
                 }
-                IndexTextInBackground(doc);
             }
             catch (Exception ex)
             {
@@ -930,11 +1046,23 @@ namespace ShotMark
 
         // ---- scrolling capture --------------------------------------------------------
 
-        private void StartScrollFlow() =>
+        private void StartScrollFlow()
+        {
+            if (Refused(Platform.ScrollCaptureProblem)) return;
             PickAreaThen("Selecione a área que rola (por exemplo, o conteúdo da página) — Esc cancela", RunScrollCapture);
+        }
+
+        /// <summary>Tells the user why something does not work on this system; false when it does.</summary>
+        private static bool Refused(string? problem)
+        {
+            if (problem == null) return false;
+            _ = MessageBox.ShowAsync(MessageBox.ActiveWindow, problem, "ShotMark", MessageBoxButtons.Ok, MessageBoxIcon.Information);
+            return true;
+        }
 
         private async void RunScrollCapture(PixelRect area)
         {
+            if (Refused(Platform.ScrollCaptureProblem)) return;
             var session = await BeginCapture(0);
             if (session == null) return;
             using var cts = new CancellationTokenSource();
@@ -972,6 +1100,7 @@ namespace ShotMark
                 StopRecording();
                 return;
             }
+            if (Refused(Platform.RecordingProblem)) return;
             PickAreaThen(gif ? "Selecione a área para gravar o GIF — Esc cancela" : "Selecione a área para gravar o vídeo — Esc cancela",
                 area => StartRecording(area, gif));
         }
@@ -981,6 +1110,7 @@ namespace ShotMark
         private async void StartRecording(PixelRect area, bool gif, bool minimizeEditor = true)
         {
             if (_recorder != null || _recordingStarting) return;
+            if (Refused(Platform.RecordingProblem)) return;
             _recordingStarting = true;
             try
             {
@@ -995,7 +1125,7 @@ namespace ShotMark
                 if (minimizeEditor && _editor?.IsVisible == true) _editor.WindowState = WindowState.Minimized;
                 await Countdown.RunAsync(3);
 
-                _recorder = ScreenRecorder.Start(area, Settings.RecordFps, Settings.RecordCursor, gif, path);
+                _recorder = ScreenRecorder.Start(area, Math.Min(Settings.RecordFps, Platform.MaxRecordingFps), Settings.RecordCursor, gif, path);
                 Log.Info($"Gravação iniciada: {path} ({area.Width}x{area.Height})");
 
                 _recordFrame = new RecordingFrame(area);
@@ -1080,68 +1210,6 @@ namespace ShotMark
             try { await rec.CancelAsync(); }
             catch (Exception ex) { Log.Error("Cancelar gravação", ex); }
             Notify("Gravação cancelada.");
-        }
-
-        /// <summary>
-        /// Indexes (OCR) older captures that have no searchable text yet, one at a time,
-        /// a few seconds after startup so it never competes with the user.
-        /// </summary>
-        private static async void IndexLibraryBacklog()
-        {
-            try
-            {
-                await Task.Delay(5000);
-                if (!Settings.IndexText || !Platform.OcrAvailable) return;
-                var pending = new List<string>();
-                foreach (var f in Directory.Exists(Library.Folder)
-                             ? Directory.EnumerateFiles(Library.Folder, "*" + DocumentStore.Extension)
-                             : Array.Empty<string>())
-                {
-                    if (!LibraryIndex.Has(f)) pending.Add(f);
-                }
-                if (pending.Count == 0) return;
-                Log.Info($"Indexando texto de {pending.Count} capturas antigas");
-                foreach (var path in pending)
-                {
-                    if (!Settings.IndexText) return;
-                    try
-                    {
-                        string text = await Task.Run(async () =>
-                        {
-                            using var image = DocumentStore.Load(path).Image;
-                            return await Platform.RecognizeTextAsync(image);
-                        });
-                        LibraryIndex.Set(path, text);
-                    }
-                    catch (Exception ex)
-                    {
-                        Log.Error("Indexar captura antiga: " + Path.GetFileName(path), ex);
-                        LibraryIndex.Set(path, ""); // don't retry a broken file forever
-                    }
-                    await Task.Delay(300);
-                }
-            }
-            catch (Exception ex)
-            {
-                Log.Error("Indexar biblioteca", ex);
-            }
-        }
-
-        /// <summary>Runs OCR after the capture so the library search finds text inside images.</summary>
-        private static async void IndexTextInBackground(CaptureDocument doc)
-        {
-            if (!Settings.IndexText || doc.FilePath == null || !Platform.OcrAvailable) return;
-            try
-            {
-                await Task.Delay(400); // let the editor open first
-                var image = doc.Image;
-                string text = await Task.Run(() => Platform.RecognizeTextAsync(image));
-                LibraryIndex.Set(doc.FilePath, text);
-            }
-            catch (Exception ex)
-            {
-                Log.Error("Indexar texto (OCR)", ex);
-            }
         }
 
         private static readonly object ExportGate = new object();
@@ -1242,6 +1310,11 @@ namespace ShotMark
 
         private static async void ShowError(string title, Exception ex)
         {
+            if (ex is OperationCanceledException)
+            {
+                Log.Info($"{title}: {ex.Message}"); // the user said no in a dialog of the system
+                return;
+            }
             Log.Error(title, ex);
             try
             {

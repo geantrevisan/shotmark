@@ -48,13 +48,25 @@ namespace ShotMark.Platform.Mac
                     if (MacScreen.HasCaptureAccess()) return null;
                     MacScreen.RequestCaptureAccessOnce();
                     return "O ShotMark precisa de permissão para gravar a tela. Ative o ShotMark em Ajustes do Sistema › " +
-                           "Privacidade e Segurança › Gravação de Tela e abra o aplicativo novamente.";
+                           "Privacidade e Segurança › Gravação de Tela e abra o aplicativo novamente." + MacAccessibility.StaleEntryHint;
                 }
                 catch (Exception ex)
                 {
                     Log.Error("Verificar permissão de Gravação de Tela", ex);
                     return null;
                 }
+            }
+        }
+
+        /// <summary>Turning the wheel in another program needs the Accessibility permission; without it nothing would move.</summary>
+        public string? ScrollCaptureProblem
+        {
+            get
+            {
+                if (MacAccessibility.IsTrusted()) return null;
+                MacAccessibility.PromptOnce();
+                return "Para rolar a página de outro programa, o ShotMark precisa de permissão em Ajustes do Sistema › " +
+                       "Privacidade e Segurança › Acessibilidade." + MacAccessibility.StaleEntryHint;
             }
         }
 
