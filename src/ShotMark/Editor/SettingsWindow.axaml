@@ -118,10 +118,11 @@
                     <TextBlock Theme="{StaticResource PageTitle}" Text="Captura"/>
                     <Border Theme="{StaticResource SettingCard}">
                         <DockPanel>
-                            <CheckBox x:Name="UsePrintScreen" DockPanel.Dock="Right" Theme="{StaticResource Switch}"/>
+                            <CheckBox x:Name="UsePrintScreen" DockPanel.Dock="Right" Theme="{StaticResource Switch}" IsCheckedChanged="UsePrintScreen_Changed"/>
                             <StackPanel>
                                 <TextBlock Theme="{StaticResource SettingTitle}" Text="Usar a tecla Print Screen"/>
                                 <TextBlock x:Name="PrintScreenDesc" Theme="{StaticResource SettingDesc}" Text="Print Screen: região ou elemento  ·  Alt+Print Screen: janela ativa  ·  Shift+Print Screen: tela inteira. Funciona em qualquer programa."/>
+                                <TextBlock x:Name="PrintScreenNote" Theme="{StaticResource SettingDesc}" Margin="0,6,0,0" IsVisible="False"/>
                             </StackPanel>
                         </DockPanel>
                     </Border>
@@ -205,6 +206,7 @@
                     <TextBlock Theme="{StaticResource PageTitle}" Text="Atalhos"/>
                     <TextBlock Theme="{StaticResource SettingDesc}" Margin="0,-6,0,14"
                                Text="Clique no campo e pressione a combinação desejada. Backspace remove o atalho. Atalhos usados por outro programa são avisados na bandeja."/>
+                    <TextBlock x:Name="HotkeyWarning" Margin="0,-6,0,14" Foreground="{StaticResource Danger}" TextWrapping="Wrap" IsVisible="False"/>
                     <Border Theme="{StaticResource SettingCard}">
                         <DockPanel>
                             <ui:HotkeyBox x:Name="HkRegion" DockPanel.Dock="Right"/>

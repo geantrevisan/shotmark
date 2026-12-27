@@ -105,10 +105,17 @@ jobs:
           $v = if ("${{ github.event.inputs.version }}") { "${{ github.event.inputs.version }}" } else { "${{ github.ref_name }}".TrimStart("v") }
           "version=$v" >> $env:GITHUB_OUTPUT
 
-      # O ShotMark confere o download da atualização automática com este arquivo (todas as plataformas).
+      # O ShotMark confere o download da atualização automática com este arquivo (todas as plataformas) e não
+      # instala nada que não esteja nele: a release só sai com todos os pacotes esperados.
       - name: Checksums
         shell: pwsh
         run: |
+          $v = "${{ steps.ver.outputs.version }}"
+          $missing = "ShotMark-Setup-$v.exe", "ShotMark-$v-win-x64-portable.zip",
+                     "ShotMark-$v-linux-x64.tar.gz", "ShotMark-$v-linux-arm64.tar.gz",
+                     "ShotMark-$v-macos-arm64.zip", "ShotMark-$v-macos-x64.zip" |
+                     Where-Object { -not (Test-Path "dist/$_") }
+          if ($missing) { throw "Faltam pacotes na release: $($missing -join ', ')" }
           Get-ChildItem dist -File | ForEach-Object { "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name } | Set-Content dist/SHA256SUMS.txt
 
       - name: Notas da versão (CHANGELOG.md)
@@ -134,3 +141,4 @@ jobs:
           name: ShotMark ${{ steps.ver.outputs.version }}
           body_path: release-notes.md
           files: dist/*
+          fail_on_unmatched_files: true

@@ -16,6 +16,9 @@ namespace ShotMark.Services
                 if (PlatformServices.Current is ShotMark.Platform.Linux.LinuxPlatform linux && linux.SetClipboardText(text))
                     return true;
 #endif
+#if HAS_WINDOWS_BACKEND
+                if (ShotMark.Platform.Windows.WindowsClipboard.SetText(text)) return true;
+#endif
                 if (owner?.Clipboard is { } clipboard)
                 {
                     await clipboard.SetTextAsync(text);

@@ -22,7 +22,7 @@
                             <TextBlock Text="Capturar" Margin="8,0,0,0" VerticalAlignment="Center"/>
                         </StackPanel>
                     </Button>
-                    <Button Theme="{StaticResource FlatButton}" Click="CaptureFull_Click" ToolTip.Tip="Capturar todas as telas  (Ctrl+Shift+F)">
+                    <Button x:Name="CaptureFullButton" Theme="{StaticResource FlatButton}" Click="CaptureFull_Click" ToolTip.Tip="Capturar todas as telas">
                         <StackPanel Orientation="Horizontal">
                             <ui:Icon Data="{x:Static ui:Icons.FullScreen}" Size="17"/>
                             <TextBlock Text="Tela inteira" Margin="8,0,0,0" VerticalAlignment="Center"/>
@@ -36,7 +36,7 @@
                                 <MenuItem Header="Captura com atraso de 5 s" Click="Delay5_Click"/>
                                 <MenuItem Header="Captura com atraso de 10 s" Click="Delay10_Click"/>
                                 <Separator/>
-                                <MenuItem Header="Repetir última região" InputGesture="Ctrl+Shift+R" Click="RepeatRegion_Click"/>
+                                <MenuItem x:Name="RepeatRegionItem" Header="Repetir última região" Click="RepeatRegion_Click"/>
                                 <Separator/>
                                 <MenuItem Header="Captura com rolagem (página longa)" Click="ScrollCapture_Click"/>
                                 <MenuItem Header="Gravar vídeo da tela (MP4)" Click="RecordMp4_Click"/>

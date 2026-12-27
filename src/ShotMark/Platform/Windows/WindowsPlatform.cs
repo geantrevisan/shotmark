@@ -367,6 +367,63 @@ namespace ShotMark.Platform.Windows
             }
         }
 
+        // Task Manager and Windows' own settings leave the Run value alone and mark the entry here:
+        // an odd first byte means disabled.
+        private const string StartupApprovedKey = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+
+        public bool StartupBlocked
+        {
+            get
+            {
+                try
+                {
+                    using var key = Registry.CurrentUser.OpenSubKey(StartupApprovedKey, writable: false);
+                    return key?.GetValue(ValueName) is byte[] { Length: > 0 } state && (state[0] & 1) != 0;
+                }
+                catch (Exception)
+                {
+                    return false;
+                }
+            }
+        }
+
+        public void UnblockStartup()
+        {
+            try
+            {
+                using var key = Registry.CurrentUser.OpenSubKey(StartupApprovedKey, writable: true);
+                key?.DeleteValue(ValueName, throwOnMissingValue: false); // no value = enabled
+            }
+            catch (Exception ex)
+            {
+                Log.Error("Reativar a inicialização com o Windows", ex);
+            }
+        }
+
+        /// <summary>
+        /// Windows 11 gives Print Screen to the Snipping Tool unless the user turns that off. ShotMark's hook gets the
+        /// key first, except while a program running as administrator is in front.
+        /// </summary>
+        public string? PrintScreenNote
+        {
+            get
+            {
+                if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000)) return null;
+                try
+                {
+                    using var key = Registry.CurrentUser.OpenSubKey(@"Control Panel\Keyboard", writable: false);
+                    if (key?.GetValue("PrintScreenKeyForSnippingEnabled") is 0) return null;
+                }
+                catch (Exception)
+                {
+                    return null;
+                }
+                return "Com um programa aberto como administrador na frente (Gerenciador de Tarefas, instaladores), o Windows 11 entrega a tecla à " +
+                       "Ferramenta de Captura. Para o ShotMark recebê-la também ali, desative em Configurações do Windows › Acessibilidade › Teclado: " +
+                       "\"Usar a tecla Print Screen para abrir a captura de tela\".";
+            }
+        }
+
         public bool SetClipboardImage(Bitmap image) => WindowsClipboard.SetImage(image);
 
         public Func<bool> PrepareClipboardImage(Bitmap image) => WindowsClipboard.PrepareImage(image);

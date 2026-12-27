@@ -57,6 +57,12 @@ namespace ShotMark.UI
             var close = new Button { Content = "Fechar", Padding = new Thickness(18, 7, 18, 7), Margin = new Thickness(8, 0, 0, 0), IsDefault = true, IsCancel = true };
             if (Res.Theme("AccentButton") is { } accent) close.Theme = accent;
             close.Click += (_, _) => Close();
+            // Without a focused control here, the keys (Esc) would go to the window that had the focus before.
+            Opened += (_, _) => close.Focus();
+            Activated += (_, _) =>
+            {
+                if (FocusManager?.GetFocusedElement() == null) close.Focus();
+            };
 
             var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 14, 0, 0) };
             buttons.Children.Add(all);
