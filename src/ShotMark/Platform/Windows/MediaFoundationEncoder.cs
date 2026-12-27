@@ -9,7 +9,7 @@ using Windows.Media.MediaProperties;
 using Windows.Media.Transcoding;
 using Windows.Security.Cryptography;
 using Windows.Storage;
-using Windows.Storage.Streams;
+using IRandomAccessStream = Windows.Storage.Streams.IRandomAccessStream;
 
 namespace ShotMark.Platform.Windows
 {
