@@ -50,7 +50,7 @@ namespace ShotMark.Services
 
             try
             {
-                Directory.CreateDirectory(outDir);
+                outDir = Directory.CreateDirectory(outDir).FullName; // files found later are compared by their full path
             }
             catch (Exception ex)
             {
