@@ -219,7 +219,7 @@ namespace ShotMark.Editor
         {
             _openRequest++;
             if (ReferenceEquals(doc, _doc)) return; // opening it again would only forget the undo steps
-            if (ReferenceEquals(doc, _deleted)) _deleted = null;
+            doc.Deleted = false;
             CloseInlineEditor(commit: true);
             FlushClipboard();
             SaveCurrent(showStatus: false);
@@ -227,7 +227,7 @@ namespace ShotMark.Editor
             _doc = doc;
             _dirty = doc.FilePath == null || unsaved;   // new captures/imports get saved into the library
             _firstSavePending = doc.FilePath != null && DocumentStore.IsPending(doc.FilePath);
-            _saving = Task.CompletedTask;
+            _saving = _writing.GetValueOrDefault(doc) ?? Task.CompletedTask;
             _saveFailures = 0;
             _autosave.Interval = AutosaveDelay;
             ResetClipboardSync();
@@ -1565,12 +1565,10 @@ namespace ShotMark.Editor
                     return;
                 }
                 await TextClipboard.SetAsync(this, text);
-                // Not when something was hidden or cropped meanwhile: the text would still have it.
-                if (doc.FilePath != null && ReferenceEquals(doc.Image, read.Image) && Redaction.Key(doc.Annotations) == read.Covers)
-                {
+                // Only for the capture as it was saved. Otherwise the next save has it read again: what is hidden then
+                // must not stay in the index.
+                if (doc.FilePath != null && doc.IndexedFrom is { } saved && ReferenceEquals(saved.Image, read.Image) && saved.Covers == read.Covers)
                     LibraryIndex.Set(doc.FilePath, text);
-                    doc.IndexedFrom = read;
-                }
                 SetStatus("Texto reconhecido copiado para a área de transferência.");
                 await TextInputDialog.ShowAsync(this, "Texto reconhecido", text, readOnly: true);
             }
@@ -1820,12 +1818,13 @@ namespace ShotMark.Editor
                 {
                     bool isOpen = SamePath(_doc?.FilePath, item.Path);
                     _unsaved.RemoveAll(d => SamePath(d.FilePath, item.Path)); // or a retry would bring it back
+                    foreach (var doc in _writing.Keys.Where(d => SamePath(d.FilePath, item.Path))) doc.Deleted = true;
                     if (isOpen)
                     {
                         CloseInlineEditor(commit: false);
                         _autosave.Stop();
                         _dirty = false;
-                        _deleted = _doc;
+                        _doc!.Deleted = true;
                         _doc = null;
                         _history.Clear();
                         Surface.SetDocument(null);
