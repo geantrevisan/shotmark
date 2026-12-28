@@ -24,6 +24,10 @@ public static class Ui {
   [DllImport("user32.dll", SetLastError = true)] static extern uint SendInput(uint n, INPUT[] i, int size);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [StructLayout(LayoutKind.Sequential)] struct CURSORINFO { public int size, flags; public IntPtr cursor; public int x, y; }
+  [DllImport("user32.dll")] static extern bool GetCursorInfo(ref CURSORINFO c);
+  /// 0: hidden, 1: showing, 2: suppressed (no mouse).
+  public static int CursorState() { var c = new CURSORINFO(); c.size = Marshal.SizeOf(typeof(CURSORINFO)); GetCursorInfo(ref c); return c.flags; }
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] public static extern bool RegisterHotKey(IntPtr h, int id, uint mod, uint vk);
@@ -87,6 +91,8 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 `$f = New-Object System.Windows.Forms.Form; `$f.Text = 'Alvo'; `$f.StartPosition = 'Manual'; `$f.Location = '100,100'; `$f.Size = '600,450'; `$f.FormBorderStyle = 'None'; `$f.BackColor = 'White'
 `$i = 0; foreach (`$c in 'Red','Lime','Blue','Yellow') { `$p = New-Object System.Windows.Forms.Panel; `$p.BackColor = `$c; `$p.SetBounds(20 + 210 * (`$i % 2), 20 + 160 * [Math]::Floor(`$i / 2), 210, 160); `$f.Controls.Add(`$p); `$i++ }
 `$l = New-Object System.Windows.Forms.Label; `$l.Text = 'TESTE 123'; `$l.Font = New-Object System.Drawing.Font('Arial', 18); `$l.SetBounds(445, 30, 150, 50); `$f.Controls.Add(`$l)
+`$m = New-Object System.Windows.Forms.Panel; `$m.BackColor = 'Black'; `$m.SetBounds(170, 170, 20, 20); `$f.Controls.Add(`$m); `$m.BringToFront()
+`$t = New-Object System.Windows.Forms.Timer; `$t.Interval = 200; `$t.Add_Tick({ `$m.Left = 170 + (`$m.Left - 170 + 10) % 100 }); `$t.Start()
 [System.Windows.Forms.Application]::Run(`$f)
 "@
 Start-Sleep 4
@@ -175,6 +181,7 @@ try {
     Check $ok "a gravação em $($kind.Ext) começa"
     if (-not $ok) { continue }
     foreach ($n in 1..16) { [Ui]::SetCursorPos(150 + 20 * $n, 200 + 8 * $n) | Out-Null; Start-Sleep -Milliseconds 250 }
+    Write-Host "ponteiro do mouse: $([Ui]::CursorState()) (1 = visível)"
     Shot "09-gravando-$($kind.Ext)"
     [Ui]::Press($PRINT)
     Check (Wait { (LogCount 'Gravação concluída') -gt $ended } 20000) "Print Screen termina a gravação em $($kind.Ext)"
@@ -185,7 +192,11 @@ try {
       $secs = [double]$item.ExtendedProperty('System.Media.Duration') / 1e7
       Check ($secs -gt 3 -and $secs -lt 7) ("duração do vídeo ({0:0.0} s, {1:0} KB)" -f $secs, ($rec.Length / 1KB))
     }
-    elseif ($rec) { Check ($rec.Length -gt 500) "GIF gravado ($($rec.Length) bytes)" }
+    elseif ($rec) {
+      $gif = [System.Drawing.Image]::FromFile($rec.FullName)
+      $frames = $gif.GetFrameCount([System.Drawing.Imaging.FrameDimension]::Time); $gif.Dispose()
+      Check ($frames -ge 10) "GIF gravado com movimento ($frames quadros, $($rec.Length) bytes)"
+    }
     Start-Sleep 1
   }
   Shot '10-depois-da-gravacao'
