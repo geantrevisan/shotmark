@@ -106,6 +106,9 @@ namespace ShotMark.Core
         /// <summary>Version whose "Novidades" the user has already been told about.</summary>
         public string? LastSeenVersion { get; set; }
 
+        /// <summary>Version whose update notice was already shown (the dot on "Novidades" stays until they are opened).</summary>
+        public string? AnnouncedVersion { get; set; }
+
         /// <summary>The user has been told how to create a shortcut in the system settings (Wayland).</summary>
         public bool SystemShortcutHintShown { get; set; }
 

@@ -45,15 +45,38 @@ namespace ShotMark.Core
         /// What a lens shows: the image and the layers below it. Layers that hide or blur something are drawn even
         /// when they sit above the lens, which could otherwise show enlarged what they cover. Other lenses are skipped.
         /// </summary>
-        internal void DrawUnderLens(DrawingContext dc, MagnifyAnnotation lens)
+        /// <param name="shown">The part of the image the lens shows.</param>
+        internal void DrawUnderLens(DrawingContext dc, MagnifyAnnotation lens, Rect shown)
         {
             dc.DrawImage(BaseImage, ImageRect);
+            // Enlarging blends neighbouring pixels: what is hidden must be gone from the image before that, or a line
+            // of it would show around the layer that hides it.
+            var covers = Layers.Where(a => a.GetCover() is Rect r && r.Intersects(shown)).ToList();
+            var area = Geo.ToPixelRect(shown.Inflate(2).Intersect(ImageRect));
+            if (covers.Count > 0 && area.Width > 0 && area.Height > 0)
+            {
+                using var covered = RenderWith(covers, area);
+                dc.DrawImage(covered, Geo.ToRect(area));
+            }
             bool below = true;
             foreach (var a in Layers)
             {
                 if (ReferenceEquals(a, lens)) below = false;
                 else if (!(a is MagnifyAnnotation) && (below || a is BlurAnnotation || a.GetCover() != null)) a.Draw(dc, this);
             }
+        }
+
+        /// <summary>Part of the image, at its real size, with only the given layers.</summary>
+        internal RenderTargetBitmap RenderWith(IEnumerable<Annotation> layers, PixelRect area)
+        {
+            var result = new RenderTargetBitmap(area.Size, ImageUtil.Dpi);
+            using (var dc = result.CreateDrawingContext())
+            using (dc.PushTransform(Matrix.CreateTranslation(-area.X, -area.Y)))
+            {
+                dc.DrawImage(BaseImage, ImageRect);
+                foreach (var a in layers) a.Draw(dc, this);
+            }
+            return result;
         }
     }
 
@@ -297,6 +320,21 @@ namespace ShotMark.Core
         {
             var r = Area;
             X1 = r.Left; Y1 = r.Top; X2 = r.Right; Y2 = r.Bottom;
+        }
+
+        /// <summary>
+        /// To be called before the image is scaled. Layers that hide data cover whole pixels, and scaling spreads each
+        /// pixel over its neighbours: without this, a line of what is hidden would show around the scaled layer.
+        /// </summary>
+        public void GrowForScaling(double factor, PixelSize image)
+        {
+            if (!AlwaysOpaque || GetCover() == null) return;
+            var r = Area;
+            double reach = Math.Max(2, 1.5 / factor); // in pixels of the image as it is now
+            X1 = Math.Min(r.X, Math.Max(0, Math.Floor(r.X) - reach));
+            Y1 = Math.Min(r.Y, Math.Max(0, Math.Floor(r.Y) - reach));
+            X2 = Math.Max(r.Right, Math.Min(image.Width, Math.Ceiling(r.Right) + reach));
+            Y2 = Math.Max(r.Bottom, Math.Min(image.Height, Math.Ceiling(r.Bottom) + reach));
         }
 
         public void SetStartOnly(Point p) { X1 = p.X; Y1 = p.Y; }
@@ -1060,13 +1098,7 @@ namespace ShotMark.Core
 
         private Bitmap BlurredWith(IEnumerable<Annotation> covers, RenderContext ctx, PixelRect area)
         {
-            using var source = new RenderTargetBitmap(area.Size, ImageUtil.Dpi);
-            using (var dc = source.CreateDrawingContext())
-            using (dc.PushTransform(Matrix.CreateTranslation(-area.X, -area.Y)))
-            {
-                dc.DrawImage(ctx.BaseImage, ctx.ImageRect);
-                foreach (var a in covers) a.Draw(dc, ctx);
-            }
+            using var source = ctx.RenderWith(covers, area);
             return Blurred(source, new PixelRect(area.Size));
         }
     }
@@ -1129,7 +1161,7 @@ namespace ShotMark.Core
             using (dc.PushRenderOptions(Smooth))
             using (dc.PushTransform(Matrix.CreateTranslation(-c.X, -c.Y) * Matrix.CreateScale(z, z) * Matrix.CreateTranslation(c.X, c.Y)))
             {
-                ctx.DrawUnderLens(dc, this);
+                ctx.DrawUnderLens(dc, this, new Rect(c.X - r.Width / 2 / z, c.Y - r.Height / 2 / z, r.Width / z, r.Height / z));
             }
             dc.DrawGeometry(null, MakePen(StrokeColor, Math.Max(2, Thickness)), circle);
         }

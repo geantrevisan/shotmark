@@ -1769,10 +1769,14 @@ namespace ShotMark
             // Updated (or coming from 1.0.0, which did not record the version).
             _hasUnseenNews = true;
             _editor?.SetNewsBadge(true);
+            if (Settings.AnnouncedVersion == currentText) return;
             var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
             timer.Tick += (_, _) =>
             {
                 timer.Stop();
+                if (!_hasUnseenNews) return; // opened meanwhile
+                Settings.AnnouncedVersion = currentText;
+                Settings.Save();
                 Notify($"O ShotMark foi atualizado para a versão {currentText}. Clique aqui para ver as novidades.",
                     onClick: () => ShowWhatsNew(justUpdated: true));
             };
