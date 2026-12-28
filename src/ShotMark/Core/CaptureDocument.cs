@@ -37,6 +37,9 @@ namespace ShotMark.Core
 
         /// <summary>Why the last attempt to write the file failed (kept by the editor; only meaningful while the document is unsaved).</summary>
         internal Exception? SaveError { get; set; }
+
+        /// <summary>Deleted by the user: a write that was still failing must not bring it back.</summary>
+        internal bool Deleted { get; set; }
     }
 
     /// <summary>
@@ -121,8 +124,7 @@ namespace ShotMark.Core
         /// <summary>True when the name belongs to a document, even if the file is not on disk: a new capture must not take it.</summary>
         internal static bool IsClaimed(string path)
         {
-            lock (Gate) if (Unwritten.Contains(path)) return true;
-            return IsPending(path);
+            lock (Gate) return Unwritten.Contains(path) || IsPending(path);
         }
 
         /// <summary>Waits for every queued file to be on disk (before exiting, or before reading a file just saved).</summary>

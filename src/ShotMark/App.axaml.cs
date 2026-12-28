@@ -1335,11 +1335,9 @@ namespace ShotMark
 
         private async void RunScrollCapture(PixelRect area)
         {
-            if (Refused(Platform.ScrollCaptureProblem))
-            {
-                RestoreEditor(); // hidden for the selection, which left it to this step
-                return;
-            }
+            string? problem = Platform.ScrollCaptureProblem;
+            if (problem != null) RestoreEditor(); // hidden for the selection; before the message, which it could cover
+            if (Refused(problem)) return;
             var session = await BeginCapture(0);
             if (session == null) return;
             using var cts = new CancellationTokenSource();
@@ -1425,11 +1423,9 @@ namespace ShotMark
                 Notify("Já existe uma gravação em andamento. Pare-a antes de começar outra.", warning: true);
                 return;
             }
-            if (Refused(Platform.RecordingProblem))
-            {
-                RestoreEditor(); // hidden for the selection, which left it to this step
-                return;
-            }
+            string? problem = Platform.RecordingProblem;
+            if (problem != null) RestoreEditor(); // hidden for the selection; before the message, which it could cover
+            if (Refused(problem)) return;
             _recordingStarting = true;
             string? noVideo = null;
             try
