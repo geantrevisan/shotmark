@@ -225,7 +225,7 @@ namespace ShotMark
                     Dispatcher.UIThread.Post(() =>
                     {
                         started.Set();
-                        ExitApp();
+                        ExitForSystem();
                     }, DispatcherPriority.Send);
                     // A hung interface must not hold the session; once it answers, a recording gets time to be finished.
                     new Thread(() =>
@@ -1065,14 +1065,14 @@ namespace ShotMark
                 problem ??= warning;
                 if (problem != null)
                 {
-                    Notify(problem, warning: true);
+                    NotifyNotStored(doc, problem, inEditor: edit);
                 }
                 else if (!edit && Settings.ShowNotifications)
                 {
                     Toast.ShowCapture(new CaptureCard(image, copy ? "Captura copiada" : "Captura salva",
                         $"{image.PixelSize.Width} × {image.PixelSize.Height}\n" +
                         (exported != null ? "Arquivo: " + Path.GetFileName(exported) : "Arraste a miniatura para outro programa."),
-                        Edit: () => ShowEditor().OpenDocument(doc),
+                        Edit: () => EditCapture(doc),
                         Save: () => SaveCaptureAs(doc),
                         Pin: () => PinCapture(doc, source),
                         CopyText: () => CopyTextFrom(doc.Image),
@@ -1109,7 +1109,7 @@ namespace ShotMark
                 // An edit saves it anew, unless one is already being written.
                 if (doc.FilePath != null && !DocumentStore.IsPending(doc.FilePath) && !File.Exists(doc.FilePath)) doc.FilePath = null;
                 _editor?.SaveFailed(doc, ex); // the editor tries again and does not let the capture go
-                problem = "Não foi possível salvar na biblioteca: " + ex.Message;
+                problem = "Não foi possível salvar na biblioteca: " + EditorWindow.Explain(ex);
             }
 
             string? exported = null;
@@ -1130,7 +1130,7 @@ namespace ShotMark
             try
             {
                 var (problem, _) = await StoreCapture(doc, Settings.CopyAfterCapture);
-                if (problem != null) Notify(problem, warning: true);
+                if (problem != null) NotifyNotStored(doc, problem, inEditor: false);
             }
             catch (Exception ex)
             {
@@ -1138,8 +1138,26 @@ namespace ShotMark
             }
         }
 
+        /// <summary>Without the editor, this notice is the only way left to a capture that did not reach the library.</summary>
+        private void NotifyNotStored(CaptureDocument doc, string problem, bool inEditor)
+        {
+            if (inEditor) Notify(problem, warning: true);
+            else Notify(problem + "\nClique aqui para abrir a captura no editor.", warning: true, onClick: () => EditCapture(doc));
+        }
+
+        /// <summary>
+        /// Opens a capture made some time ago (a pin can stay for hours). It may have been edited since from the
+        /// library: the file counts then, not the picture remembered here, whose next save would undo those edits.
+        /// </summary>
+        private void EditCapture(CaptureDocument doc)
+        {
+            var editor = ShowEditor();
+            if (doc.FilePath is string path && File.Exists(path)) editor.OpenFile(path);
+            else editor.OpenDocument(doc);
+        }
+
         private void PinCapture(CaptureDocument doc, PixelRect? source) =>
-            new PinWindow(doc.Image, () => ShowEditor().OpenDocument(doc), source).Show();
+            new PinWindow(doc.Image, () => EditCapture(doc), source).Show();
 
         // ---- text (OCR) ------------------------------------------------------------
 
@@ -1252,7 +1270,7 @@ namespace ShotMark
                 if (path == null)
                 {
                     Notify("Nenhum arquivo foi salvo, mas a captura continua na biblioteca. Clique aqui para abri-la.",
-                        onClick: () => ShowEditor().OpenDocument(doc), optional: true);
+                        onClick: () => EditCapture(doc), optional: true);
                     return;
                 }
                 var image = doc.Image;
@@ -1317,7 +1335,11 @@ namespace ShotMark
 
         private async void RunScrollCapture(PixelRect area)
         {
-            if (Refused(Platform.ScrollCaptureProblem)) return;
+            if (Refused(Platform.ScrollCaptureProblem))
+            {
+                RestoreEditor(); // hidden for the selection, which left it to this step
+                return;
+            }
             var session = await BeginCapture(0);
             if (session == null) return;
             using var cts = new CancellationTokenSource();
@@ -1403,7 +1425,11 @@ namespace ShotMark
                 Notify("Já existe uma gravação em andamento. Pare-a antes de começar outra.", warning: true);
                 return;
             }
-            if (Refused(Platform.RecordingProblem)) return;
+            if (Refused(Platform.RecordingProblem))
+            {
+                RestoreEditor(); // hidden for the selection, which left it to this step
+                return;
+            }
             _recordingStarting = true;
             string? noVideo = null;
             try
@@ -1633,6 +1659,18 @@ namespace ShotMark
             {
                 Log.Error("Abrir pasta de capturas", ex);
             }
+        }
+
+        /// <summary>
+        /// The session is ending and nobody can answer a question: closing the windows this way makes the editor
+        /// leave a copy of what it cannot save instead of asking.
+        /// </summary>
+        private void ExitForSystem()
+        {
+            _exiting = true;
+            _countdown?.Cancel();
+            FinishRecordingBeforeExit();
+            _desktop?.Shutdown();
         }
 
         private async void ExitApp()

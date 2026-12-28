@@ -27,11 +27,15 @@ namespace ShotMark.Editor
         /// <summary>Closes the question when it no longer matters (a retry in the background worked).</summary>
         public static void Dismiss() => _open?.Close();
 
-        public static Task<SaveFailedChoice> ShowAsync(Window owner, string name, string reason)
+        /// <param name="copied">The edits are safe in a copy beside the file: giving up means staying with that copy.</param>
+        public static Task<SaveFailedChoice> ShowAsync(Window owner, string name, string reason, bool copied = false)
         {
             var text = new TextBlock
             {
-                Text = $"As alterações de \"{name}\" ainda não foram salvas.\n\nMotivo: {reason}\n\n" +
+                Text = copied
+                    ? $"As alterações de \"{name}\" ainda não entraram no arquivo original.\n\nMotivo: {reason}\n\n" +
+                      "Feche o outro programa e tente de novo, ou fique só com a cópia, que está na mesma pasta."
+                    : $"As alterações de \"{name}\" ainda não foram salvas.\n\nMotivo: {reason}\n\n" +
                        "O arquivo pode estar aberto em outro programa (sincronização, antivírus) ou o disco pode estar cheio. " +
                        "A captura continua na memória do ShotMark.",
                 TextWrapping = TextWrapping.Wrap,
@@ -60,8 +64,8 @@ namespace ShotMark.Editor
             }
             var retry = Make("Tentar de novo", SaveFailedChoice.Retry);
             if (Res.Theme("AccentButton") is { } accent) retry.Theme = accent;
-            var discard = Make("Descartar alterações", SaveFailedChoice.Discard);
-            discard.Foreground = Res.Brush("Danger");
+            var discard = Make(copied ? "Manter só a cópia" : "Descartar alterações", SaveFailedChoice.Discard);
+            if (!copied) discard.Foreground = Res.Brush("Danger");
 
             var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 18, 0, 0), Spacing = 4 };
             buttons.Children.Add(retry);

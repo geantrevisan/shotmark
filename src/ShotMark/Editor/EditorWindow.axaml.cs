@@ -218,6 +218,8 @@ namespace ShotMark.Editor
         public void OpenDocument(CaptureDocument doc)
         {
             _openRequest++;
+            if (ReferenceEquals(doc, _doc)) return; // opening it again would only forget the undo steps
+            if (ReferenceEquals(doc, _deleted)) _deleted = null;
             CloseInlineEditor(commit: true);
             FlushClipboard();
             SaveCurrent(showStatus: false);
@@ -787,9 +789,8 @@ namespace ShotMark.Editor
         private void CopyImage_Click(object? sender, RoutedEventArgs e) => CopyToClipboard();
 
         /// <summary>Writes the annotated image to a temp PNG and returns its path.</summary>
-        private string? ExportTempPng()
+        private string? ExportTempPng(Bitmap? img)
         {
-            var img = FinishedImage();
             if (img == null || _doc == null) return null;
             string dir = TempFolder.Root;
             string name = string.Concat(_doc.DisplayName.Split(Path.GetInvalidFileNameChars()));
@@ -802,7 +803,7 @@ namespace ShotMark.Editor
         {
             try
             {
-                var path = ExportTempPng();
+                var path = ExportTempPng(FinishedImage());
                 if (path == null) return;
                 if (PutFileOnClipboard(path))
                 {
@@ -887,7 +888,7 @@ namespace ShotMark.Editor
             e.Handled = true;
             try
             {
-                var path = ExportTempPng();
+                var path = ExportTempPng(FinishedImage());
                 if (path == null) return;
                 var file = await StorageProvider.TryGetFileFromPathAsync(path);
                 if (file == null) return;
@@ -1554,6 +1555,7 @@ namespace ShotMark.Editor
             Cursor = new Cursor(StandardCursorType.Wait);
             try
             {
+                var read = (Image: doc.Image, Covers: Redaction.Key(doc.Annotations));
                 var image = Redaction.VisibleImage(doc.Image, doc.Annotations); // never what the user has hidden
                 string text = await Task.Run(() => PlatformServices.Current.RecognizeTextAsync(image));
                 Cursor = Cursor.Default;
@@ -1562,9 +1564,13 @@ namespace ShotMark.Editor
                     SetStatus("Nenhum texto encontrado.");
                     return;
                 }
-                ImageClipboard.Cancel(); // the text stays: neither a copy on its way nor later edits replace it
                 await TextClipboard.SetAsync(this, text);
-                if (doc.FilePath != null) LibraryIndex.Set(doc.FilePath, text);
+                // Not when something was hidden or cropped meanwhile: the text would still have it.
+                if (doc.FilePath != null && ReferenceEquals(doc.Image, read.Image) && Redaction.Key(doc.Annotations) == read.Covers)
+                {
+                    LibraryIndex.Set(doc.FilePath, text);
+                    doc.IndexedFrom = read;
+                }
                 SetStatus("Texto reconhecido copiado para a área de transferência.");
                 await TextInputDialog.ShowAsync(this, "Texto reconhecido", text, readOnly: true);
             }
@@ -1819,6 +1825,7 @@ namespace ShotMark.Editor
                         CloseInlineEditor(commit: false);
                         _autosave.Stop();
                         _dirty = false;
+                        _deleted = _doc;
                         _doc = null;
                         _history.Clear();
                         Surface.SetDocument(null);

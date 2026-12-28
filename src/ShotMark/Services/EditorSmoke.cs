@@ -6,7 +6,9 @@ using System.Reflection;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Collections;
+using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Media.Imaging;
 using ShotMark.Core;
 using ShotMark.Editor;
@@ -43,6 +45,7 @@ namespace ShotMark.Services
                 nameof(IPlatform.SetClipboardImage) => Put((Bitmap)args![0]!),
                 nameof(IPlatform.PrepareClipboardImage) => (Func<bool>)(() => Put((Bitmap)args![0]!)),
                 nameof(IPlatform.GetClipboardImage) => Image,
+                nameof(IPlatform.SetClipboardFiles) => ++Token > 0,
                 _ => method.Invoke(Rest, args),
             };
         }
@@ -163,6 +166,22 @@ namespace ShotMark.Services
             clip.Busy = false;
             expect(await Until(() => Covered(clip)), "Área de transferência: não tentou de novo depois de ocupada");
 
+            // The copied file follows the edits by itself; a crop still being adjusted is not applied by that.
+            var doc = await Capture(w, image);
+            w.MoreButton.ContextMenu!.Items.OfType<MenuItem>().First(i => (string?)i.Header == "Copiar como arquivo")
+                .RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            w.Surface.AddLayer(Cover());
+            Press(w, Key.X, KeyModifiers.None);
+            w.Surface.Press(new Point(20, 20));
+            w.Surface.Drag(new Point(500, 500));
+            w.Surface.Release();
+            await Task.Delay(900);
+            expect(w.Surface.PendingCrop != null && doc.Image.PixelSize == image.PixelSize, "Copiar como arquivo: o recorte pendente foi aplicado sozinho");
+            Press(w, Key.V, KeyModifiers.None);
+            w.OpenDocument(doc);
+            Press(w, Key.Z);
+            expect(doc.Annotations.Count == 0, "Abrir de novo a captura aberta: perdeu o desfazer");
+
             // Layers travel with the picture, until something else is copied.
             await ImageClipboard.SetAsync(image, "[]");
             expect(ImageClipboard.Layers == "[]", "Camadas copiadas: sumiram");
@@ -228,9 +247,9 @@ namespace ShotMark.Services
             expect(w.LibraryShown.Count == total, $"Biblioteca: {w.LibraryShown.Count} de {total} capturas");
             var first = w.LibraryShown[0];
 
+            // The search box starts a search of its own, which may take the place of the one asked for here.
             w.LibrarySearch.Text = "orcamento";
             await w.ApplyLibraryFilterAsync();
-            // The search box also searches by itself a moment later, which may take the place of the call above.
             expect(await Until(() => w.LibraryShown.Count == 1 && w.LibraryShown[0].FileName == "Orçamento antigo"), "Biblioteca: a busca não achou a captura mais antiga");
             w.LibrarySearch.Text = "nada disso existe";
             await w.ApplyLibraryFilterAsync();
