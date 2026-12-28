@@ -54,6 +54,20 @@ namespace ShotMark.Editor
 
         private bool HintFits => ToolHint.Bounds.Width >= 160;
 
+        /// <summary>The status bar shows the hint of the tool when the bar above has no room for all of it, and never the one of another tool.</summary>
+        private void ShowHintInStatus()
+        {
+            if (!_opened) return;
+            string? status = StatusText.Text;
+            if (status != null && ToolHints.ContainsValue(status)) SetStatus(status = "");
+            // The room depends on the controls of the tool, which are laid out first.
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (StatusText.Text != status) return; // something newer to say
+                if (!HintFits || ToolHint.TextLayout.TextLines.Any(l => l.HasCollapsed)) SetStatus(ToolHint.Text ?? "");
+            }, DispatcherPriority.Background);
+        }
+
         // ---- small windows -----------------------------------------------------------
 
         /// <summary>Drops button names, the least useful first, until the header fits. The gear is never cut.</summary>

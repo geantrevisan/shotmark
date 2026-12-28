@@ -156,7 +156,9 @@ namespace ShotMark.Editor
                 _opened = true;
                 PlatformServices.Current.ApplyTraits(this, WindowTraits.DarkTitleBar);
                 int rescued = RescueCopies.Restore();
-                if (rescued > 0) SetStatus($"{rescued} captura(s) que não puderam ser salvas da última vez foram recuperadas para a biblioteca.");
+                if (rescued > 0) SetStatus(rescued == 1
+                    ? "Uma captura que não pôde ser salva da última vez foi recuperada para a biblioteca."
+                    : $"{rescued} capturas que não puderam ser salvas da última vez foram recuperadas para a biblioteca.");
                 RefreshLibrary();
             };
             Closing += Window_Closing;
@@ -354,12 +356,12 @@ namespace ShotMark.Editor
             if (img == null) return;
             if (await CopyImageAsync(img, json))
             {
-                SetStatus($"Copiado: a imagem para outros programas e {count} camada(s) para colar (Ctrl+V) no ShotMark.");
+                SetStatus($"Copiado: a imagem para outros programas e {(count == 1 ? "1 camada" : $"{count} camadas")} para colar (Ctrl+V) no ShotMark.");
             }
             else
             {
                 ImageClipboard.KeepLayers(json);
-                SetStatus($"{count} camada(s) copiada(s) só para o ShotMark: outro programa está usando a área de transferência.");
+                SetStatus((count == 1 ? "1 camada copiada" : $"{count} camadas copiadas") + " só para o ShotMark: outro programa está usando a área de transferência.");
             }
         }
 
@@ -987,7 +989,7 @@ namespace ShotMark.Editor
             ["Stamp"] = "Carimbos",
             ["Magnify"] = "Lupa",
             ["Redact"] = "Tarja",
-            ["Pixelate"] = "Pixelar",
+            ["Pixelate"] = "Pixelizar",
             ["Blur"] = "Desfocar",
             ["Spotlight"] = "Holofote",
             ["Crop"] = "Recortar",
@@ -1447,8 +1449,8 @@ namespace ShotMark.Editor
                 Surface.Tool = tool;
                 HighlightSwatch(ColorUtil.ToHex(tool == EditorTool.Redact ? Surface.RedactColor : Surface.CurrentColor));
                 ToolHint.Text = ToolHints.TryGetValue(tool, out var hint) ? hint : "";
-                if (_opened && !HintFits) SetStatus(ToolHint.Text); // no room for it in the bar above
                 UpdateUi();
+                ShowHintInStatus();
             }
         }
 
@@ -1646,6 +1648,11 @@ namespace ShotMark.Editor
             bool focused = LibraryList.IsKeyboardFocusWithin;
             ReplaceItems(_libraryShown, items);
             KeepLibrarySelection(chosen, focused);
+            if (q != _shownSearch)
+            {
+                _shownSearch = q;
+                ShowSearchFromStart();
+            }
 
             LibraryCount.Text = q.Length == 0
                 ? (all.Count == 1 ? "1 captura" : $"{Count(all.Count)} capturas")
@@ -1665,6 +1672,23 @@ namespace ShotMark.Editor
             _selectOpenInLibrary = false;
             LibraryList.SelectedItem = open;
             LibraryList.ScrollIntoView(open);
+        }
+
+        private string _shownSearch = "";
+
+        /// <summary>Another search shows its first captures, whatever the scroll position was; without one, the chosen or open capture is back in sight.</summary>
+        private void ShowSearchFromStart()
+        {
+            if (_shownSearch.Length == 0)
+            {
+                if (SelectedLibraryItem is { } chosen)
+                {
+                    LibraryList.ScrollIntoView(chosen);
+                    return;
+                }
+                _selectOpenInLibrary = true;
+            }
+            if (LibraryList.Scroll is { } scroll) scroll.Offset = default;
         }
 
         /// <summary>Moving a card (a save brings it to the front) counts as removing it for the list: choose it again.</summary>
@@ -1808,6 +1832,7 @@ namespace ShotMark.Editor
             if (await MessageBox.ShowAsync(this, $"Excluir {what} permanentemente?{openNote}", "ShotMark",
                     MessageBoxButtons.YesNo, MessageBoxIcon.Question) != MessageBoxResult.Yes) return;
             int failed = 0;
+            int place = items.Min(i => _libraryShown.IndexOf(i));
             foreach (var item in items)
             {
                 try
@@ -1836,7 +1861,15 @@ namespace ShotMark.Editor
             RefreshLibrary();
             RebuildLayers();
             UpdateUi();
-            SetStatus(failed == 0 ? $"{items.Count} captura(s) excluída(s)." : $"{failed} arquivo(s) não puderam ser excluídos.");
+            SetStatus(failed == 0 ? (items.Count == 1 ? "1 captura excluída." : $"{items.Count} capturas excluídas.")
+                : failed == 1 ? "1 arquivo não pôde ser excluído." : $"{failed} arquivos não puderam ser excluídos.");
+
+            // The next card takes over: without the focus here, the next Delete or Ctrl+A would act on the drawing.
+            await LibraryRefresh;
+            if (_closed || _libraryShown.Count == 0 || LibraryList.SelectedItem != null) return;
+            LibraryList.SelectedIndex = Math.Clamp(place, 0, _libraryShown.Count - 1);
+            LibraryList.ScrollIntoView(LibraryList.SelectedIndex);
+            if (LibraryBody.IsVisible) (LibraryList.ContainerFromIndex(LibraryList.SelectedIndex) ?? LibraryList).Focus();
         }
 
         private void OpenFolder_Click(object? sender, RoutedEventArgs e)

@@ -113,7 +113,7 @@
                                 <MenuItem Header="Adicionar sombra" Click="Shadow_Click"/>
                                 <Separator/>
                                 <MenuItem Header="Desfocar imagem inteira" Click="BlurAll_Click"/>
-                                <MenuItem Header="Pixelar imagem inteira" Click="PixelateAll_Click"/>
+                                <MenuItem Header="Pixelizar imagem inteira" Click="PixelateAll_Click"/>
                             </ContextMenu>
                         </Button.ContextMenu>
                     </Button>

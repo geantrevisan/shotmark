@@ -440,6 +440,10 @@ namespace ShotMark
                 var owner = _editor != null && _editor.IsVisible ? _editor : null;
                 var win = _settingsWindow = new SettingsWindow { Icon = AppIcon.Window };
                 if (page != null) win.ShowPage(page);
+                // Until something in it has the focus, the keys (Esc, Delete…) would go on acting on the editor behind.
+                win.Focusable = true;
+                win.FocusAdorner = null;
+                win.Opened += (_, _) => win.Focus();
                 var result = await win.ShowAsync(owner);
                 if (result != null)
                 {

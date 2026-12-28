@@ -37,7 +37,7 @@ namespace ShotMark.Platform.Linux
         /// Runs a tool to completion, feeding <paramref name="input"/> to its stdin and collecting stdout.
         /// Exit code -1 means it could not be started or was killed after the timeout.
         /// </summary>
-        public static Result Run(string file, IEnumerable<string> args, byte[]? input = null, int timeoutMs = 15000)
+        public static Result Run(string file, IEnumerable<string> args, byte[]? input = null, int timeoutMs = 15000, (string Name, string Value)? variable = null)
         {
             try
             {
@@ -50,6 +50,7 @@ namespace ShotMark.Platform.Linux
                     RedirectStandardError = true,
                 };
                 foreach (string arg in args) psi.ArgumentList.Add(arg);
+                if (variable is var (name, value)) psi.Environment[name] = value;
 
                 using var process = Process.Start(psi);
                 if (process == null) return new Result(-1, Array.Empty<byte>(), "");
@@ -70,7 +71,7 @@ namespace ShotMark.Platform.Linux
                 if (!process.WaitForExit(timeoutMs))
                 {
                     try { process.Kill(entireProcessTree: true); } catch (Exception) { }
-                    return new Result(-1, Array.Empty<byte>(), "timeout");
+                    return new Result(-1, Array.Empty<byte>(), "o programa demorou demais para responder");
                 }
                 Task.WaitAll(new[] { copyOut, readErr }, 2000);
                 return new Result(process.ExitCode, output.ToArray(), readErr.IsCompletedSuccessfully ? readErr.Result : "");

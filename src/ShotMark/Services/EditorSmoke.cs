@@ -237,6 +237,7 @@ namespace ShotMark.Services
             w.LibrarySearch.Text = "";
             await w.ApplyLibraryFilterAsync();
             expect(w.LibraryShown.Count == total && ReferenceEquals(w.LibraryShown[0], first), "Biblioteca: limpar a busca não trouxe tudo de volta");
+            expect(w.LibraryList.SelectedItem is LibraryItem open && w.Title!.StartsWith(open.FileName, StringComparison.Ordinal), "Biblioteca: limpar a busca não voltou à captura aberta");
             expect(LibraryItem.DateInName("Captura 2024-02-03 12.30.45") == new DateTime(2024, 2, 3, 12, 30, 45), "Biblioteca: data no nome");
             var preview = DocumentStore.LoadPreview(one, 160, out var captured);
             expect(preview != null && captured is DateTime when && Math.Abs((DateTime.Now - when).TotalMinutes) < 5, "Biblioteca: miniatura e data do projeto");
