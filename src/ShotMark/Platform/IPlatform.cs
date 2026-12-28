@@ -68,11 +68,24 @@ namespace ShotMark.Platform
         /// </summary>
         bool SingleOverlaySpansMonitors { get; }
 
-        /// <summary>Grabs an area of the screen as opaque BGRA (area.Width * area.Height * 4 bytes, top-down).</summary>
+        /// <summary>
+        /// Grabs an area of the screen as opaque BGRA (area.Width * area.Height * 4 bytes, top-down).
+        /// Throws <see cref="ScreenCaptureException"/> when there is no picture (never a black one instead), and
+        /// <see cref="OperationCanceledException"/> when the user refused it in a dialog of the system.
+        /// </summary>
         byte[] CaptureScreen(PixelRect area, bool includeCursor);
 
         /// <summary>Null when capturing works; otherwise what the user must do (e.g. grant Screen Recording on macOS).</summary>
         string? CaptureProblem { get; }
+
+        /// <summary>Null when the screen can be recorded; otherwise why it cannot, in words for the user.</summary>
+        string? RecordingProblem => null;
+
+        /// <summary>Null when scrolling capture works; otherwise why it does not, in words for the user.</summary>
+        string? ScrollCaptureProblem => null;
+
+        /// <summary>Frames per second worth asking for (lower where every frame runs an external program).</summary>
+        int MaxRecordingFps => 60;
 
         // ---- windows ----
         /// <summary>Visible top-level windows, top of the z-order first, relative to <paramref name="virtualScreen"/>. Monitors are added by the caller.</summary>
@@ -94,6 +107,9 @@ namespace ShotMark.Platform
         void SetCursorPosition(int x, int y);
         /// <summary>Scrolls the wheel at the cursor; positive = content moves up (scroll down).</summary>
         void ScrollWheel(int notchesDown);
+
+        /// <summary>False where no program can register global hotkeys (Wayland): there the user creates a shortcut in the system settings.</summary>
+        bool SupportsGlobalHotkeys => true;
 
         IHotkeyBackend CreateHotkeys();
         /// <summary>

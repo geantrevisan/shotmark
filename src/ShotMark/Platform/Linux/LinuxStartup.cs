@@ -42,18 +42,12 @@ namespace ShotMark.Platform.Linux
                     return;
                 }
 
-                // An AppImage runs from a temporary mount: the image file itself is what must be started.
-                string? exe = Environment.GetEnvironmentVariable("APPIMAGE");
-                if (string.IsNullOrEmpty(exe) || !File.Exists(exe))
-                    exe = Environment.ProcessPath ?? System.Diagnostics.Process.GetCurrentProcess().MainModule?.FileName ?? "";
-                if (string.IsNullOrEmpty(exe)) return;
-
                 var sb = new StringBuilder();
                 sb.Append("[Desktop Entry]\n");
                 sb.Append("Type=Application\n");
                 sb.Append("Name=ShotMark\n");
                 sb.Append("Comment=Ferramenta de captura e anotação de tela.\n");
-                sb.Append("Exec=").Append(QuoteExec(exe)).Append(" --tray\n");
+                sb.Append("Exec=").Append(QuoteExec(SystemShortcut.ExecutablePath)).Append(" --tray\n");
                 sb.Append("Terminal=false\n");
                 sb.Append("X-GNOME-Autostart-enabled=true\n");
 

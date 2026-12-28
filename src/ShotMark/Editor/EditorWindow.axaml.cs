@@ -158,6 +158,12 @@ namespace ShotMark.Editor
 
             UpdateUi();
             ToolHint.Text = ToolHints[EditorTool.Arrow];
+            if (!PlatformServices.Current.SupportsGlobalHotkeys)
+            {
+                EmptyHintBefore.Text = "Clique em ";
+                EmptyHintKey.Text = "Nova captura";
+                EmptyHintAfter.Text = " ou use um atalho do sistema (veja Configurações › Atalhos),";
+            }
             ApplySettings();
         }
 
@@ -211,6 +217,18 @@ namespace ShotMark.Editor
             RefreshLibrary();
             UpdateUi();
             SetStatus($"Aberto: {doc.DisplayName}");
+        }
+
+        /// <summary>Opens a project or image file (command line, "Open with").</summary>
+        public void OpenFile(string path) => OpenPath(path);
+
+        /// <summary>The document could not be written to the library after all: save it with the next autosave.</summary>
+        public void MarkUnsaved(CaptureDocument doc)
+        {
+            if (!ReferenceEquals(doc, _doc)) return;
+            _dirty = true;
+            _autosave.Start();
+            UpdateUi();
         }
 
         private int _openRequest;
@@ -731,8 +749,7 @@ namespace ShotMark.Editor
         {
             var img = Flattened();
             if (img == null || _doc == null) return null;
-            string dir = Path.Combine(Path.GetTempPath(), "ShotMark");
-            Directory.CreateDirectory(dir);
+            string dir = TempFolder.Root;
             string name = string.Concat(_doc.DisplayName.Split(Path.GetInvalidFileNameChars()));
             string path = Path.Combine(dir, (string.IsNullOrWhiteSpace(name) ? "Captura" : name) + ".png");
             ImageUtil.SaveImage(img, path);
@@ -1474,7 +1491,7 @@ namespace ShotMark.Editor
             Cursor = new Cursor(StandardCursorType.Wait);
             try
             {
-                var image = doc.Image;
+                var image = Redaction.VisibleImage(doc.Image, doc.Annotations); // never what the user has hidden
                 string text = await Task.Run(() => PlatformServices.Current.RecognizeTextAsync(image));
                 Cursor = Cursor.Default;
                 if (string.IsNullOrWhiteSpace(text))

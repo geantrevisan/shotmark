@@ -3,10 +3,11 @@ Type=Application
 Name=ShotMark
 GenericName=Captura de tela
 Comment=Ferramenta de captura e anotação de tela
-Exec=@EXEC@
+Exec=@EXEC@ %f
 Icon=shotmark
 Terminal=false
 Categories=Graphics;Utility;
+MimeType=application/x-shotmark;image/png;image/jpeg;image/bmp;image/gif;image/webp;image/tiff;
 StartupWMClass=ShotMark
 Actions=capture;
 

@@ -404,6 +404,8 @@ namespace ShotMark.Services
                 Expect(ico.Length > 500 && AppIcon.Window != null, "Ícone: .ico");
             });
 
+            await StepAsync("núcleo e arquivos", () => SmokeTestCore.RunAsync(Out("nucleo"), Expect));
+
             // ---- optional sample from the Windows version ---------------------------------
             string? sample = samplePath ?? (File.Exists(Out("sample.smk")) ? Out("sample.smk") : null);
             if (sample != null)

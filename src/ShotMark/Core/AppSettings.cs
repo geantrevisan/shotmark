@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using ShotMark.Services;
 
 namespace ShotMark.Core
 {
@@ -93,6 +95,9 @@ namespace ShotMark.Core
         /// <summary>Version whose "Novidades" the user has already been told about.</summary>
         public string? LastSeenVersion { get; set; }
 
+        /// <summary>The user has been told how to create a shortcut in the system settings (Wayland).</summary>
+        public bool SystemShortcutHintShown { get; set; }
+
         /// <summary>True when there was no settings file yet (fresh install, nothing to announce).</summary>
         [JsonIgnore]
         public static bool IsFirstRun { get; private set; }
@@ -112,28 +117,133 @@ namespace ShotMark.Core
             }
         }
 
+        private static readonly JsonSerializerOptions Json = new JsonSerializerOptions { WriteIndented = true }; // before Current, which uses it
+
         [JsonIgnore]
         public static AppSettings Current { get; private set; } = Load();
 
         private static string FilePath => Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData, Environment.SpecialFolderOption.Create), "ShotMark", "settings.json");
 
-        private static readonly JsonSerializerOptions Json = new JsonSerializerOptions { WriteIndented = true };
+        /// <summary>What went wrong while reading the settings, in words for the user (null = nothing).</summary>
+        [JsonIgnore]
+        public static string? LoadProblem { get; private set; }
+
+        /// <summary>
+        /// Set while the file exists but could not be read (locked by antivirus, sync…): the defaults the app started
+        /// with, to tell what the user changed since. Saving first tries to read the file again.
+        /// </summary>
+        private static AppSettings? _startedWithoutFile;
 
         public static AppSettings Load()
         {
+            string path = FilePath;
+            string? json = null;
             try
             {
-                if (File.Exists(FilePath))
-                    return JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath), Json) ?? new AppSettings();
+                if (!File.Exists(path))
+                {
+                    IsFirstRun = true;
+                    return new AppSettings();
+                }
+                SafeFile.Retry(() => json = ReadFile(path), 100, 200, 300, 400);
             }
-            catch (Exception)
+            catch (Exception ex)
             {
-                // Corrupt settings: start with defaults.
+                Log.Error("Ler as configurações", ex);
+                LoadProblem = "Não foi possível ler as suas configurações agora (outro programa está usando o arquivo). " +
+                              "O ShotMark abriu com as configurações padrão; feche e abra de novo para recuperar as suas.";
+                _startedWithoutFile = new AppSettings();
                 return new AppSettings();
             }
-            IsFirstRun = true;
-            return new AppSettings();
+
+            var settings = Parse(json!, out var problems);
+            if (problems.Count > 0)
+            {
+                Log.Info("Configurações com problemas: " + string.Join("; ", problems));
+                string? backup = BackUp(path);
+                LoadProblem = "O arquivo de configurações tinha partes inválidas. As opções legíveis foram mantidas e as outras voltaram ao padrão." +
+                              (backup != null ? $" Uma cópia do original ficou na mesma pasta: {Path.GetFileName(backup)}." : "");
+            }
+            return settings;
+        }
+
+        private static string ReadFile(string path)
+        {
+            using var reader = new StreamReader(SafeFile.OpenShared(path));
+            return reader.ReadToEnd();
+        }
+
+        private static string? BackUp(string path)
+        {
+            try
+            {
+                string backup = path + ".bak-" + DateTime.Now.ToString("yyyyMMdd-HHmmss");
+                File.Copy(path, backup, overwrite: true);
+                return backup;
+            }
+            catch (Exception ex)
+            {
+                Log.Error("Guardar cópia das configurações", ex);
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// Reads the settings one by one, so that a value of the wrong type (edited by hand, written by a newer
+        /// version) or a file cut short only costs what cannot be read, not everything.
+        /// </summary>
+        internal static AppSettings Parse(string json, out List<string> problems)
+        {
+            problems = new List<string>();
+            var settings = new AppSettings();
+            try
+            {
+                var bytes = System.Text.Encoding.UTF8.GetBytes(json);
+                var reader = new Utf8JsonReader(bytes, new JsonReaderOptions { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip });
+                if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject) throw new JsonException("o conteúdo não é um objeto");
+                while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
+                {
+                    string name = reader.GetString() ?? "";
+                    reader.Read();
+                    using var value = JsonDocument.ParseValue(ref reader); // always moves past the value
+                    var property = typeof(AppSettings).GetProperty(name, BindingFlags.Public | BindingFlags.Instance);
+                    if (property == null || !property.CanWrite) continue; // from another version
+                    try
+                    {
+                        object? parsed = value.RootElement.Deserialize(property.PropertyType, Json);
+                        if (parsed == null && !IsNullable(property)) problems.Add(name + " está vazio");
+                        else property.SetValue(settings, parsed);
+                    }
+                    catch (Exception ex) when (ex is JsonException or NotSupportedException or InvalidOperationException or FormatException)
+                    {
+                        problems.Add(name + " inválido");
+                    }
+                }
+            }
+            catch (JsonException ex)
+            {
+                problems.Add(ex.Message);
+            }
+            return settings;
+        }
+
+        private static bool IsNullable(PropertyInfo property) =>
+            Nullable.GetUnderlyingType(property.PropertyType) != null ||
+            new NullabilityInfoContext().Create(property).WriteState == NullabilityState.Nullable;
+
+        /// <summary>
+        /// Takes over the values of <paramref name="file"/>, except where these settings are no longer what the app
+        /// started with (<paramref name="initial"/>): those were changed by the user in this session.
+        /// </summary>
+        internal void MergeFrom(AppSettings file, AppSettings initial)
+        {
+            foreach (var property in typeof(AppSettings).GetProperties(BindingFlags.Public | BindingFlags.Instance))
+            {
+                if (!property.CanWrite) continue;
+                string Text(AppSettings s) => JsonSerializer.Serialize(property.GetValue(s), property.PropertyType, Json);
+                if (Text(this) == Text(initial)) property.SetValue(this, property.GetValue(file));
+            }
         }
 
         public AppSettings Clone() => JsonSerializer.Deserialize<AppSettings>(JsonSerializer.Serialize(this, Json), Json) ?? new AppSettings();
@@ -149,12 +259,20 @@ namespace ShotMark.Core
         {
             try
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
-                SafeFile.WriteAllText(FilePath, JsonSerializer.Serialize(this, Json));
+                string path = FilePath;
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                if (_startedWithoutFile is AppSettings initial)
+                {
+                    // The defaults must not replace a good file that was only locked when the app started.
+                    if (File.Exists(path)) MergeFrom(Parse(ReadFile(path), out _), initial);
+                    _startedWithoutFile = null;
+                    LoadProblem = null;
+                }
+                SafeFile.WriteAllText(path, JsonSerializer.Serialize(this, Json));
             }
-            catch (Exception)
+            catch (Exception ex)
             {
-                // Non-critical.
+                Log.Error("Salvar as configurações", ex); // still in use for this session; the next change tries again
             }
         }
 

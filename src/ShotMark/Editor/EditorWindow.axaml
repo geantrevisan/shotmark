@@ -471,7 +471,7 @@
                 </Border>
                 <TextBlock Text="Pronto para capturar" FontSize="22" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,18,0,0"/>
                 <TextBlock Foreground="{StaticResource FgMuted}" Margin="0,8,0,0" HorizontalAlignment="Center" TextAlignment="Center" LineHeight="20">
-                    <Run Text="Aperte "/><Run FontWeight="SemiBold" Foreground="{StaticResource Fg}" Text="Print Screen"/><Run Text=" em qualquer programa,"/>
+                    <Run x:Name="EmptyHintBefore" Text="Aperte "/><Run x:Name="EmptyHintKey" FontWeight="SemiBold" Foreground="{StaticResource Fg}" Text="Print Screen"/><Run x:Name="EmptyHintAfter" Text=" em qualquer programa,"/>
                     <LineBreak/><Run Text="arraste uma imagem para cá ou cole com "/><Run FontWeight="SemiBold" Foreground="{StaticResource Fg}" Text="Ctrl+V"/><Run Text="."/>
                 </TextBlock>
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,22,0,0">

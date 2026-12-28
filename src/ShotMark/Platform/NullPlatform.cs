@@ -74,6 +74,7 @@ namespace ShotMark.Platform
         public void SetCursorPosition(int x, int y) { }
         public void ScrollWheel(int notchesDown) { }
 
+        public bool SupportsGlobalHotkeys => false;
         public IHotkeyBackend CreateHotkeys() => new NoHotkeys();
 
         public IDisposable? HookPrintScreen(Action<PrintScreenAction> onPress) => null;

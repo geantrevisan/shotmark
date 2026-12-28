@@ -14,6 +14,9 @@ namespace ShotMark
         public static int Main(string[] args)
         {
             Args = args;
+#if HAS_LINUX_BACKEND
+            if (OperatingSystem.IsLinux()) ShotMark.Platform.Linux.X11Session.CreateClipboardAtoms();
+#endif
             return BuildAvaloniaApp().StartWithClassicDesktopLifetime(args, Avalonia.Controls.ShutdownMode.OnExplicitShutdown);
         }
 

@@ -12,6 +12,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using ShotMark.Core;
 
 namespace ShotMark.Services
 {
@@ -199,7 +200,7 @@ namespace ShotMark.Services
                 throw new InvalidOperationException("Esta versão não tem arquivo de atualização para esta instalação.");
 
             string assetName = info.AssetName;
-            string dir = Path.Combine(Path.GetTempPath(), "ShotMark", "update", info.VersionText);
+            string dir = Path.Combine(TempFolder.Root, "update", info.VersionText);
             Directory.CreateDirectory(dir);
             string path = Path.Combine(dir, Path.GetFileName(assetName));
             string part = path + ".part";

@@ -15,8 +15,7 @@ namespace ShotMark.Platform.Linux
     ///
     /// On X11 (and through XWayland) the selection is handled natively by <see cref="X11Selection"/>,
     /// with nothing to install. On Wayland wl-copy / wl-paste are preferred when present, because
-    /// they talk to the compositor directly. xclip is the last resort for data too large for one X
-    /// request.
+    /// they talk to the compositor directly. xclip is the last resort when the selection cannot be taken.
     /// </summary>
     internal sealed class LinuxClipboard
     {
