@@ -145,6 +145,12 @@ namespace ShotMark.Platform
         /// </summary>
         Func<bool> PrepareClipboardImage(Bitmap image);
         Bitmap? GetClipboardImage();
+        /// <summary>
+        /// A number that changes whenever any program puts something on the clipboard (0 = unknown here).
+        /// Comparing it with the value read after our own copy tells whether that copy is still there.
+        /// On X11 it may also change by itself while another program owns the clipboard.
+        /// </summary>
+        long ClipboardToken { get; }
         /// <summary>Puts files on the clipboard so they can be pasted in a file manager / chat.</summary>
         bool SetClipboardFiles(IReadOnlyList<string> paths);
 

@@ -10,6 +10,7 @@ namespace ShotMark.Services
     {
         public static async Task<bool> SetAsync(TopLevel? owner, string text)
         {
+            ImageClipboard.Cancel(); // neither a picture on its way nor later edits may replace the text
             try
             {
 #if HAS_LINUX_BACKEND

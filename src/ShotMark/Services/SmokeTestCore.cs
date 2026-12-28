@@ -253,16 +253,16 @@ namespace ShotMark.Services
         private static void Search(Action<bool, string> expect)
         {
             byte[] file = File.ReadAllBytes(Path.Combine(Library.Folder, "aberto.smk"));
-            int before = Library.ListAll().Count;
+            int before = Library.Scan().Count;
             for (int i = 0; i < 900; i++) File.WriteAllBytes(Path.Combine(Library.Folder, $"cap-{i:0000}.smk"), file);
             LibraryIndex.Set(Path.Combine(Library.Folder, "cap-0007.smk"), "Relatório de Março");
 
             var clock = System.Diagnostics.Stopwatch.StartNew();
-            var all = Library.ListAll();
+            var all = Library.Scan().Select(f => new LibraryItem(f.Path, f.Modified)).ToList();
             expect(all.Count == before + 900, $"Biblioteca: {all.Count} capturas, esperado {before + 900}");
-            var found = Library.Search(all, "marco RELATORIO", CancellationToken.None);
+            var found = all.Where(i => i.Matches("marco RELATORIO")).ToList();
             expect(found.Count == 1 && found[0].FileName == "cap-0007", "Biblioteca: busca pelo texto, sem acentos");
-            expect(Library.Search(all, "cap-0899", CancellationToken.None).Count == 1, "Biblioteca: busca pelo nome");
+            expect(all.Count(i => i.Matches("cap-0899")) == 1, "Biblioteca: busca pelo nome");
             expect(clock.ElapsedMilliseconds < 3000, $"Biblioteca: listar e buscar levou {clock.ElapsedMilliseconds} ms");
         }
     }

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -208,9 +209,12 @@ namespace ShotMark.Core
             }
         }
 
-        /// <summary>Files whose last edits had to go to a copy, and when it was written. Used by the writer task only.</summary>
-        private static readonly Dictionary<string, (string Path, DateTime Written)> Copies =
-            new Dictionary<string, (string, DateTime)>(StringComparer.OrdinalIgnoreCase);
+        /// <summary>Files whose last edits had to go to a copy, and when it was written. Written by the writer task only.</summary>
+        private static readonly ConcurrentDictionary<string, (string Path, DateTime Written)> Copies =
+            new ConcurrentDictionary<string, (string, DateTime)>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>True when the last edits of this file are safe in a copy beside it (see <see cref="SavedToCopyException"/>).</summary>
+        internal static bool HasCopy(string? path) => path != null && Copies.TryGetValue(path, out var copy) && File.Exists(copy.Path);
 
         /// <summary>The same copy is reused while the file stays blocked, instead of leaving one per attempt.</summary>
         private static string CopyFor(string path)
@@ -233,7 +237,7 @@ namespace ShotMark.Core
         /// <summary>The file itself is up to date again: the copy goes away, unless the user has worked on it.</summary>
         private static void DropCopy(string path)
         {
-            if (!Copies.Remove(path, out var copy)) return;
+            if (!Copies.TryRemove(path, out var copy)) return;
             try
             {
                 if (File.GetLastWriteTimeUtc(copy.Path) == copy.Written) File.Delete(copy.Path);

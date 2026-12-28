@@ -187,7 +187,9 @@ Outros atalhos:
 - **Ctrl+O**: abrir
 - **Delete**: excluir a anotação selecionada
 - **Setas**: mover a seleção (Shift = 10 px)
-- **Ctrl+roda do mouse**: zoom; **Ctrl+0** ajusta à janela e **Ctrl+1** volta a 100%
+- **Ctrl+roda do mouse**: zoom no ponto do cursor; **Ctrl+0** ajusta à janela e **Ctrl+1** volta a 100%
+- **Espaço + arrastar** ou **botão do meio**: mover a imagem ampliada
+- **Ctrl+Page Up / Ctrl+Page Down** (ou Ctrl+] / Ctrl+[): trazer a camada para a frente / enviar para trás
 - Duplo clique em um texto (com a ferramenta Selecionar) para editá-lo
 - Arraste imagens ou arquivos `.smk` para a janela para abri-los
 

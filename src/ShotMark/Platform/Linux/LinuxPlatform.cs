@@ -274,6 +274,8 @@ namespace ShotMark.Platform.Linux
 
         public Bitmap? GetClipboardImage() => _clipboard.GetImage();
 
+        public long ClipboardToken => _clipboard.Token();
+
         public bool SetClipboardFiles(IReadOnlyList<string> paths) => _clipboard.SetFiles(paths);
 
         /// <summary>Text through the native selection: Avalonia's X11 clipboard does not serve other apps reliably.</summary>

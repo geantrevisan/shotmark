@@ -147,5 +147,34 @@ namespace ShotMark.Core
 
         /// <summary>Name shown to the user for a Win32 virtual-key code.</summary>
         public static string DisplayName(uint virtualKey) => DisplayName(FromVirtualKey(virtualKey));
+
+        /// <summary>The character a key gives without modifiers in the current keyboard layout ('\0' = none or unknown).</summary>
+        public static char BaseCharacter(Key key, string? keySymbol)
+        {
+            if (keySymbol is { Length: 1 } && !char.IsControl(keySymbol[0])) return keySymbol[0];
+            // With Ctrl held Windows gives no text for the key: ask the layout itself.
+            uint c = LayoutCharacter(ToVirtualKey(key));
+            return (c & 0x80000000) != 0 ? '\0' : (char)(c & 0xFFFF); // top bit: a dead key
+        }
+
+        private static uint LayoutCharacter(uint vk)
+        {
+#if WINDOWS
+            return Platform.Windows.NativeMethods.MapVirtualKey(vk, 2); // MAPVK_VK_TO_CHAR
+#else
+            return 0; // the other systems name the keys after the layout, or give the text
+#endif
+        }
+
+        /// <summary>Whether some key of the layout gives a bracket by itself; the names of the keys are then irrelevant.</summary>
+        public static bool LayoutHasBrackets
+        {
+            get
+            {
+                for (uint vk = 0xBA; vk <= 0xE2; vk++)
+                    if (LayoutCharacter(vk) is '[' or ']') return true;
+                return false;
+            }
+        }
     }
 }

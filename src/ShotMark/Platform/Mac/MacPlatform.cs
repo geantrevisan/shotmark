@@ -304,6 +304,8 @@ namespace ShotMark.Platform.Mac
 
         public Bitmap? GetClipboardImage() => MacClipboard.GetImage();
 
+        public long ClipboardToken => MacClipboard.ChangeCount();
+
         public bool SetClipboardFiles(IReadOnlyList<string> paths) => MacClipboard.SetFiles(paths);
 
         // ---- native window tweaks ----

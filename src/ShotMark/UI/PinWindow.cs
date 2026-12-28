@@ -58,7 +58,7 @@ namespace ShotMark.UI
             };
 
             var menu = new ContextMenu();
-            AddItem(menu, "Copiar imagem", () => PlatformServices.Current.SetClipboardImage(_image));
+            AddItem(menu, "Copiar imagem", () => ShotMark.Services.ImageClipboard.SetNow(_image));
             if (openInEditor != null) AddItem(menu, "Abrir no editor", openInEditor);
             menu.Items.Add(new Separator());
             AddItem(menu, "Tamanho real (100%)", () => SetZoom(1.0));
@@ -182,7 +182,7 @@ namespace ShotMark.UI
             if (e.Key == Key.Escape) Close();
             else if (e.Key == Key.C && (e.KeyModifiers == KeyModifiers.Control || e.KeyModifiers == KeyModifiers.Meta))
             {
-                PlatformServices.Current.SetClipboardImage(_image);
+                ShotMark.Services.ImageClipboard.SetNow(_image);
             }
         }
     }

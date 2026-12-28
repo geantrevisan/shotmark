@@ -196,7 +196,7 @@ namespace ShotMark.Services
         internal static async Task IndexBacklogAsync(int pauseMs = 300)
         {
             if (!Enabled) return;
-            var pending = await Task.Run(() => Library.ListAll().Where(i => !LibraryIndex.Has(i.Path)).ToList());
+            var pending = await Task.Run(() => Library.Scan().Where(i => !LibraryIndex.Has(i.Path)).ToList());
             if (pending.Count == 0) return;
             Log.Info($"Indexando texto de {pending.Count} capturas antigas");
 
@@ -214,14 +214,14 @@ namespace ShotMark.Services
                 }
                 catch (Exception ex) when (ex is InvalidDataException or JsonException or NotSupportedException)
                 {
-                    Log.Error("Indexar captura antiga: " + item.FileName, ex);
+                    Log.Error("Indexar captura antiga: " + Path.GetFileNameWithoutExtension(item.Path), ex);
                     LibraryIndex.Set(item.Path, ""); // a damaged file will not get better
                     continue;
                 }
                 catch (Exception ex)
                 {
                     // Deleted, in use, on a drive that is away…: skipped for now.
-                    Log.Error("Indexar captura antiga: " + item.FileName, ex);
+                    Log.Error("Indexar captura antiga: " + Path.GetFileNameWithoutExtension(item.Path), ex);
                     continue;
                 }
 
@@ -236,7 +236,7 @@ namespace ShotMark.Services
                 catch (Exception ex)
                 {
                     // The OCR program is at fault (no language installed, for instance), not the capture: record nothing.
-                    Log.Error("Indexar captura antiga: " + item.FileName, ex);
+                    Log.Error("Indexar captura antiga: " + Path.GetFileNameWithoutExtension(item.Path), ex);
                     if (++failures >= 2)
                     {
                         Log.Info("Indexação interrompida: o OCR não está funcionando. Continua na próxima vez que o ShotMark abrir.");
