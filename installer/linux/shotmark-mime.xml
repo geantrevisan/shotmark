@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-shotmark">
+    <comment>Captura do ShotMark</comment>
+    <sub-class-of type="application/zip"/>
+    <icon name="shotmark"/>
+    <!-- Peso maior que o padrão (50): .smk também é a extensão de um formato de vídeo antigo (Smacker). -->
+    <glob pattern="*.smk" weight="80"/>
+  </mime-type>
+</mime-info>

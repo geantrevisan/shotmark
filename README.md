@@ -57,7 +57,7 @@ sudo apt install ffmpeg tesseract-ocr tesseract-ocr-por wl-clipboard
 ```
 
 - **Print Screen no GNOME/KDE:** o ambiente costuma reservar a tecla para a própria captura. Remova o atalho do sistema (GNOME: *Configurações › Teclado › Atalhos › Capturas de tela*; KDE: *Atalhos › Spectacle*) ou use **Ctrl+Shift+X**.
-- **Wayland:** o Wayland não permite atalhos globais nem enxergar as janelas de outros programas. A captura usa o portal do sistema (pode pedir permissão) e a detecção de janelas/elementos fica desligada. Crie um atalho de teclado no seu ambiente apontando para `ShotMark --capture` (também aceita `--window` e `--fullscreen`). Se o app já estiver aberto, o comando só pede a captura para ele.
+- **Wayland:** o Wayland não permite atalhos globais nem enxergar as janelas de outros programas. A captura usa o portal do sistema (pode pedir permissão) e a detecção de janelas/elementos fica desligada. Crie um atalho de teclado nas configurações do seu ambiente com o comando `~/.local/share/ShotMark/ShotMark --capture` (também aceita `--window` e `--fullscreen`); em *Configurações › Atalhos* o ShotMark mostra o comando com o caminho completo, pronto para copiar. Se o app já estiver aberto, o comando só pede a captura para ele. A gravação de tela só funciona no Wayland com o `grim` (até 10 quadros por segundo) e a captura com rolagem não funciona; para as duas, use uma sessão X11.
 - A bandeja precisa de um ambiente com suporte a ícones de status (no GNOME, a extensão *AppIndicator*).
 
 ### macOS
@@ -66,6 +66,7 @@ Requer macOS 12 ou mais novo.
 
 - O app não tem assinatura da Apple. Na primeira vez, clique com o botão direito no `ShotMark.app` › **Abrir** (ou rode `xattr -dr com.apple.quarantine /Applications/ShotMark.app`).
 - Dê as permissões em *Ajustes do Sistema › Privacidade e Segurança*: **Gravação de Tela** (obrigatória para capturar) e **Acessibilidade** (detecção de elementos, captura com rolagem). Depois de conceder, abra o ShotMark de novo.
+- Depois de uma atualização, o macOS pode ignorar as permissões antigas mesmo mostrando o ShotMark ativado. Nesse caso, selecione-o na lista, remova com o botão **–** e adicione o aplicativo de novo.
 - Não existe tecla Print Screen no Mac: o ShotMark usa **F13** no lugar dela, além de **Ctrl+Shift+X**.
 - O OCR usa o Vision do próprio macOS. Para gravar MP4 instale o `ffmpeg` (`brew install ffmpeg`); sem ele, só GIF.
 
@@ -88,19 +89,19 @@ dotnet publish src/ShotMark -c Release -r linux-x64 --self-contained true -p:Pub
 dotnet publish src/ShotMark -c Release -r osx-arm64 --self-contained true -p:PublishSingleFile=true -o publish
 ```
 
-Outras opções de linha de comando: `--tray` (abre só na bandeja), `--capture`, `--window`, `--fullscreen` e `--platform-test` (mostra o que o backend do sistema conseguiu detectar: monitores, janelas, OCR, gravação, atalhos).
+`ShotMark arquivo.smk` (ou uma imagem) abre o arquivo no editor; é o que o *Abrir com* do sistema usa. Outras opções de linha de comando: `--tray` (abre só na bandeja), `--capture`, `--window`, `--fullscreen`, `--ocr` (copia o texto de uma área) e `--platform-test` (mostra o que o backend do sistema conseguiu detectar: monitores, janelas, OCR, gravação, atalhos).
 
 ## Configurações (engrenagem no editor, Ctrl+, ou menu da bandeja)
 
 - **Geral**: iniciar com o sistema, iniciar na bandeja, abrir o editor ou só copiar e avisar após capturar, notificações.
 - **Captura**: tecla Print Screen, atraso padrão, incluir cursor, lupa, detecção inteligente.
-- **Atalhos**: região, janela ativa, tela inteira, repetir última região, captura com atraso — todos configuráveis.
+- **Atalhos**: região, janela ativa, tela inteira, repetir última região, captura com atraso, copiar texto da tela — todos configuráveis.
 - **Saída**: pasta da biblioteca, padrão de nome ({data} {hora} {ano} {mes} {dia}), salvar imagem automaticamente, formato PNG/JPG/BMP, qualidade JPG.
 - **Editor**: cor, espessura e fonte iniciais.
 
 ## Recursos avançados
 
-- Captura com atraso (3/5/10 s, com contagem regressiva) e **repetir última região** (Ctrl+Shift+R).
+- Captura com atraso (3/5/10 s, com contagem regressiva) e **repetir última região** (menu da seta ao lado de *Tela inteira*, ou um atalho escolhido em Configurações › Atalhos).
 - **Conta-gotas**: na seleção, a lupa mostra o #HEX do pixel; tecla **C** copia a cor.
 - **Fixar na tela** (Ctrl+T): a imagem flutua por cima de tudo; arraste, roda = zoom, duplo clique/Esc fecha.
 - **Alças de redimensionar** em setas, linhas, retângulos, elipses, pixelização, desfoque e holofote.
@@ -119,7 +120,9 @@ Outras opções de linha de comando: `--tray` (abre só na bandeja), `--capture`
 ## Versão 2 — edição, captura e organização
 
 **Captura**
-- **Barra de ações** depois de selecionar: alças para ajustar a área e botões Editar · Copiar · Salvar · Fixar · Vídeo · GIF · Rolagem. Enter = editar, Ctrl+C = copiar, Ctrl+S = salvar, Esc = cancelar. Pode ser desligada em Configurações → Captura.
+- **Barra de ações** depois de selecionar: alças para ajustar a área e botões Editar (E) · Copiar (C) · Salvar (S) · Fixar (F) · Texto (T) · Vídeo (V) · GIF (G) · Rolagem (R). Enter = editar, Ctrl+C = copiar, Ctrl+S = salvar, Esc = cancelar. Pode ser desligada em Configurações → Captura.
+- **Copiar texto da tela**: o botão Texto reconhece o que está na área e copia (também no menu da bandeja, por atalho próprio ou com `--ocr`).
+- **Cartão depois da captura**: miniatura no canto da tela com Editar, Salvar, Fixar e Texto, que pode ser arrastada para outros programas.
 - **Gravação de tela em MP4** (H.264 do próprio Windows; `ffmpeg` no Linux e no macOS) **ou GIF animado**: contagem de 3 s, moldura vermelha na área, barra com tempo, Pausar, Parar e Cancelar. A moldura e a barra não aparecem no vídeo. Print Screen durante a gravação também para. Arquivos em `Biblioteca\Gravações`.
 - **Captura com rolagem**: selecione a área que rola; o ShotMark rola com a roda do mouse e junta tudo numa imagem longa.
 
@@ -144,17 +147,20 @@ O ShotMark fica na bandeja do sistema (ícone azul).
 
 | Ação | Atalho |
 |---|---|
-| Capturar região / elemento / janela | **Print Screen**, **Ctrl+Shift+X** ou **Ctrl+Alt+S** (ou clique no ícone da bandeja) |
+| Capturar região / elemento / janela | **Print Screen** ou **Ctrl+Shift+X** (ou clique no ícone da bandeja) |
 | Capturar janela ativa | **Alt+Print Screen** |
-| Capturar todas as telas | **Shift+Print Screen** ou **Ctrl+Shift+F** |
+| Capturar todas as telas | **Shift+Print Screen** |
+
+Em **Configurações › Atalhos** dá para trocar o **Ctrl+Shift+X** e criar atalhos próprios para janela ativa, tela inteira, repetir última região, captura com atraso e copiar texto da tela. Numa instalação nova eles vêm vazios, para não tomar teclas de outros programas (o Ctrl+Shift+F, por exemplo, é a busca global do VS Code).
 
 **Na sobreposição de captura**
 - Arraste para selecionar uma região.
 - Clique sem arrastar para capturar a janela ou o monitor sob o cursor.
+- Com a área selecionada, as **setas** movem 1 px (**Ctrl** = 10 px) e **Shift+setas** redimensionam. Ao arrastar, **Espaço** move a área e **Shift** faz um quadrado.
 - **Enter** captura o monitor inteiro, **Ctrl+A** captura todas as telas e **Esc** (ou o botão direito) cancela.
 - Uma lupa mostra os pixels e as coordenadas sob o cursor.
 
-> No Windows 11 a tecla Print Screen costuma estar reservada para a Ferramenta de Captura. Para liberá-la, desative *Configurações → Acessibilidade → Teclado → "Usar a tecla Print Screen para abrir a captura de tela"*, ou use **Ctrl+Shift+X**.
+> No Windows 11 a tecla Print Screen costuma estar reservada para a Ferramenta de Captura. Para liberá-la, desative *Configurações → Acessibilidade → Teclado → "Usar a tecla Print Screen para abrir a captura de tela"*, ou use **Ctrl+Shift+X**. Desativá-la também é preciso para capturar com Print Screen enquanto o programa em primeiro plano roda como administrador (Gerenciador de Tarefas, instaladores…): o Windows não deixa o ShotMark ver as teclas dele.
 
 **No editor**
 
@@ -170,8 +176,10 @@ O ShotMark fica na bandeja do sistema (ícone azul).
 | Texto | T |
 | Balão de texto | C |
 | Passos numerados | N |
-| Pixelizar (ocultar dados) | B |
-| Recortar | X |
+| Tarja (a forma mais segura de ocultar dados) | O |
+| Pixelizar (mosaico que não usa os dados escondidos) | B |
+| Desfocar (só efeito visual, não protege dados) | U |
+| Recortar (Enter aplica, Esc cancela) | X |
 
 Outros atalhos:
 - **Ctrl+Z / Ctrl+Y**: desfazer / refazer
@@ -182,11 +190,13 @@ Outros atalhos:
 - **Ctrl+O**: abrir
 - **Delete**: excluir a anotação selecionada
 - **Setas**: mover a seleção (Shift = 10 px)
-- **Ctrl+roda do mouse**: zoom; **Ctrl+0** ajusta à janela e **Ctrl+1** volta a 100%
+- **Ctrl+roda do mouse**: zoom no ponto do cursor; **Ctrl+0** ajusta à janela e **Ctrl+1** volta a 100%
+- **Espaço + arrastar** ou **botão do meio**: mover a imagem ampliada
+- **Ctrl+Page Up / Ctrl+Page Down** (ou Ctrl+] / Ctrl+[): trazer a camada para a frente / enviar para trás
 - Duplo clique em um texto (com a ferramenta Selecionar) para editá-lo
 - Arraste imagens ou arquivos `.smk` para a janela para abri-los
 
-O botão **Extrair texto (OCR)** usa o OCR do sistema: `Windows.Media.Ocr` no Windows, Vision no macOS e o `tesseract` no Linux. O texto reconhecido é copiado para a área de transferência.
+O botão **Extrair texto (OCR)** usa o OCR do sistema: `Windows.Media.Ocr` no Windows, Vision no macOS e o `tesseract` no Linux. O texto reconhecido é copiado para a área de transferência. O que estiver coberto por pixelização, desfoque ou uma forma preenchida não é lido, nem aqui nem na busca da biblioteca.
 
 ## Onde ficam as capturas
 
@@ -196,19 +206,21 @@ Toda captura é salva automaticamente em `Imagens\ShotMark` (`~/Pictures/ShotMar
 - `document.json`: as anotações (formato JSON versionado)
 - `preview.png`: uma miniatura com as anotações aplicadas
 
+> O `.smk` guarda a imagem original, inclusive o que está sob uma tarja ou pixelização, para continuar editável. Para compartilhar, use **Copiar** ou **Exportar**: nessas imagens o conteúdo coberto não existe mais.
+
 Para gerar um PNG/JPG final, use **Exportar** ou **Copiar**.
 
 > Se outro programa de captura (Snagit, Ferramenta de Captura, ShareX…) estiver aberto, ele pode já ter registrado esses atalhos. Nesse caso o ShotMark avisa pela bandeja quais teclas não conseguiu registrar.
 
 ## Gerar o instalador
 
-- **Windows (local):** `build-installer.cmd 1.2.1` gera em `dist\` o ZIP portátil, o `SHA256SUMS.txt` e, se o [Inno Setup 6](https://jrsoftware.org/isinfo.php) estiver instalado (`winget install JRSoftware.InnoSetup`), o `ShotMark-Setup-1.2.1.exe`.
-- **Linux / macOS (local):** `./build-unix.sh 1.2.1 linux-x64` gera `dist/ShotMark-1.2.1-linux-x64.tar.gz`; `./build-unix.sh 1.2.1 osx-arm64` (rodando num Mac) gera `dist/ShotMark-1.2.1-macos-arm64.zip` com o `ShotMark.app`.
+- **Windows (local):** `build-installer.cmd 1.3.0` gera em `dist\` o ZIP portátil, o `SHA256SUMS.txt` e, se o [Inno Setup 6](https://jrsoftware.org/isinfo.php) estiver instalado (`winget install JRSoftware.InnoSetup`), o `ShotMark-Setup-1.3.0.exe`.
+- **Linux / macOS (local):** `./build-unix.sh 1.3.0 linux-x64` gera `dist/ShotMark-1.3.0-linux-x64.tar.gz`; `./build-unix.sh 1.3.0 osx-arm64` (rodando num Mac) gera `dist/ShotMark-1.3.0-macos-arm64.zip` com o `ShotMark.app`. Com `CODESIGN_IDENTITY="nome do certificado"`, o app é assinado com ele em vez da assinatura ad-hoc, e as permissões do macOS sobrevivem às atualizações.
 - **GitHub (automático):** ao enviar uma tag de versão, o GitHub Actions compila nos três sistemas, gera o instalador do Windows, os pacotes de Linux (x64 e arm64) e macOS (Apple Silicon e Intel) e os checksums, e publica a release:
 
 ```
-git tag v1.2.1
-git push origin v1.2.1
+git tag v1.3.0
+git push origin v1.3.0
 ```
 
 Antes de criar a tag, escreva a seção da versão no [`CHANGELOG.md`](CHANGELOG.md): ela vira o texto da release no GitHub, aparece na janela de atualização e no botão **Novidades** do app.
@@ -219,10 +231,10 @@ O script do instalador fica em `installer/ShotMark.iss` e os workflows em `.gith
 
 Uma vez por dia (e em **Configurações › Sobre › Verificar agora** ou no menu da bandeja), o ShotMark consulta a última release de `github.com/geantrevisan/shotmark`. Se a tag for mais nova que a versão em uso, ele avisa pela bandeja e mostra as notas da release.
 
-- **Instalado pelo Setup:** baixa o `ShotMark-Setup-x.y.z.exe`, roda em modo silencioso (mesma pasta e mesmo modo de instalação) e o instalador reabre o ShotMark.
-- **Versão portátil (ZIP):** baixa o ZIP e troca os arquivos depois que o ShotMark fecha, reabrindo em seguida.
-- **Linux e macOS:** baixa o pacote da sua arquitetura e troca o executável (ou o `ShotMark.app`) depois que o ShotMark fecha, reabrindo em seguida.
-- O download é conferido com o `SHA256SUMS.txt` da release. Rascunhos e pré-releases são ignorados.
+- **Instalado pelo Setup:** baixa o `ShotMark-Setup-x.y.z.exe`, roda o instalador em modo silencioso (mesma pasta e mesmo modo de instalação); ele fecha o ShotMark, troca os arquivos e o abre de novo. O ícone da área de trabalho e a inicialização com o Windows ficam como você deixou.
+- **Versão portátil (ZIP) e Linux:** baixa o pacote, confere se a nova versão abre neste computador e troca os arquivos depois que o ShotMark fecha, reabrindo em seguida. Se algo falhar no meio (disco cheio, arquivo em uso), a versão anterior é mantida e o ShotMark avisa.
+- **macOS:** baixa o pacote da sua arquitetura e troca o `ShotMark.app` depois que o ShotMark fecha, reabrindo em seguida.
+- O download é conferido com o `SHA256SUMS.txt` da release; sem ele (ou se não bater), nada é instalado. Rascunhos e pré-releases são ignorados.
 - Nada é instalado sem confirmação. "Pular esta versão" deixa de avisar sobre ela, e a verificação automática pode ser desligada em Configurações › Sobre.
 
 ## Compilar com um clique

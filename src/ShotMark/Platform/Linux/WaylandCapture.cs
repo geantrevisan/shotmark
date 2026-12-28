@@ -35,8 +35,25 @@ namespace ShotMark.Platform.Linux
                 if (method != preferred) yield return method;
         }
 
-        /// <summary>Null when no method produced a picture.</summary>
-        public Frame? CaptureDesktop(bool includeCursor)
+        /// <summary>The method in use, or the one that will be tried first (null = none installed).</summary>
+        public string? Method
+        {
+            get
+            {
+                if (_preferred is string known) return known;
+                foreach (string method in Methods())
+                {
+                    if (method == "portal" ? PortalPresent() : LinuxTools.Which(method) != null) return method;
+                }
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// Throws <see cref="ScreenCaptureException"/> when no method produced a picture, and
+        /// <see cref="OperationCanceledException"/> when the user closed the dialog of the portal.
+        /// </summary>
+        public Frame CaptureDesktop(bool includeCursor)
         {
             lock (_gate)
             {
@@ -63,21 +80,26 @@ namespace ShotMark.Platform.Linux
                         }
                         return frame;
                     }
+                    catch (OperationCanceledException)
+                    {
+                        throw; // the user said no: asking again through another tool would be rude
+                    }
                     catch (Exception ex)
                     {
                         Log.Error("Captura no Wayland (" + method + ")", ex);
                     }
                 }
                 _preferred = null;
-                return null;
+                throw new ScreenCaptureException(
+                    "O sistema não entregou a imagem da tela.\n\nSe a permissão de captura foi negada antes, libere o ShotMark nas configurações " +
+                    "do sistema (no GNOME, em Configurações › Aplicativos) e tente de novo. Em ambientes sem portal, instale o grim.");
             }
         }
 
         /// <summary>True when at least one capture method exists on this system (it may still be refused by the user).</summary>
         public bool AnyMethodPresent()
         {
-            return LinuxTools.Which("grim") != null || PortalPresent() || LinuxTools.Which("gnome-screenshot") != null
-                   || LinuxTools.Which("spectacle") != null;
+            return Method != null;
         }
 
         private static byte[]? Grim(bool includeCursor)
@@ -85,6 +107,7 @@ namespace ShotMark.Platform.Linux
             string? grim = LinuxTools.Which("grim");
             if (grim == null) return null;
             var result = LinuxTools.Run(grim, includeCursor ? new[] { "-c", "-t", "png", "-" } : new[] { "-t", "png", "-" }, timeoutMs: 8000);
+            if (!result.Ok) Log.Info("O grim não capturou a tela: " + result.Error.Trim());
             return result.Ok ? result.Output : null;
         }
 
@@ -92,10 +115,11 @@ namespace ShotMark.Platform.Linux
         {
             string? exe = LinuxTools.Which(tool);
             if (exe == null) return null;
-            string file = Path.Combine(Path.GetTempPath(), "shotmark-" + Guid.NewGuid().ToString("N") + ".png");
+            string file = TempFolder.NewFile("captura", ".png");
             try
             {
                 var result = LinuxTools.Run(exe, args(file), timeoutMs: 15000);
+                if (!result.Ok) Log.Info($"O {tool} não capturou a tela: {result.Error.Trim()}");
                 return result.Ok && File.Exists(file) ? File.ReadAllBytes(file) : null;
             }
             finally
@@ -138,10 +162,12 @@ namespace ShotMark.Platform.Linux
         {
             if (!PortalPresent()) return null;
             // The first call can show a permission dialog: give the user time to answer it.
-            Task<string?> task = Task.Run(PortalScreenshotAsync);
-            if (!task.Wait(60000)) return null;
-            string? uri = task.Result;
-            if (uri == null || !Uri.TryCreate(uri, UriKind.Absolute, out Uri? parsed) || !parsed.IsFile) return null;
+            var task = Task.Run(PortalScreenshotAsync);
+            if (!task.Wait(60000)) throw new TimeoutException("O portal não respondeu em 60 s.");
+            var (code, uri) = task.Result;
+            if (code == 1) throw new OperationCanceledException("Captura cancelada no diálogo do sistema.");
+            if (code != 0) Log.Info($"O portal recusou a captura (resposta {code}).");
+            if (code != 0 || uri == null || !Uri.TryCreate(uri, UriKind.Absolute, out Uri? parsed) || !parsed.IsFile) return null;
 
             string file = parsed.LocalPath;
             try
@@ -155,7 +181,8 @@ namespace ShotMark.Platform.Linux
             }
         }
 
-        private static async Task<string?> PortalScreenshotAsync()
+        /// <summary>Response code (0 = done, 1 = cancelled by the user, 2 = refused or failed) and the address of the picture.</summary>
+        private static async Task<(uint Code, string? Uri)> PortalScreenshotAsync()
         {
             using var bus = new Connection(Address.Session!);
             await bus.ConnectAsync().ConfigureAwait(false);
@@ -198,8 +225,7 @@ namespace ShotMark.Platform.Linux
 
             await bus.CallMethodAsync(ScreenshotCall(bus, token)).ConfigureAwait(false);
 
-            var (code, uri) = await done.Task.ConfigureAwait(false);
-            return code == 0 ? uri : null; // 1 = cancelled by the user, 2 = failed
+            return await done.Task.ConfigureAwait(false);
         }
 
         private static MessageBuffer ScreenshotCall(Connection bus, string token)

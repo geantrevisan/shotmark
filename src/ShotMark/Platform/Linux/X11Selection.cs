@@ -32,8 +32,28 @@ namespace ShotMark.Platform.Linux
         private IntPtr _ownerDisplay;
         private nint _ownerWindow;
         private Dictionary<nint, byte[]>? _offered;
+        private long _offers;
+        private long _foreign;
         private Thread? _ownerThread;
         private volatile bool _stop;
+
+        /// <summary>
+        /// A copy too large for one request, being handed over in pieces (INCR): the requestor deletes the property
+        /// to ask for the next one. Owner thread only.
+        /// </summary>
+        private sealed class Transfer
+        {
+            public nint Requestor, Property, Target;
+            public byte[] Data = Array.Empty<byte>();
+            public int Sent;
+            public long LastStep;
+        }
+
+        private const int IncrChunkBytes = 1 << 20;
+        /// <summary>A program that stopped asking for the rest (closed, hung) must not hold the picture in memory.</summary>
+        private const int IncrIdleMs = 20000;
+        private readonly List<Transfer> _transfers = new List<Transfer>();
+        private long _requestLimit;
 
         public static X11Selection? TryCreate()
         {
@@ -77,6 +97,17 @@ namespace ShotMark.Platform.Linux
         public bool OwnedByUs(nint owner)
         {
             lock (_ownerGate) return owner != 0 && owner == _ownerWindow && _offered != null;
+        }
+
+        /// <summary>
+        /// The number of our own last offer while it stands. A program may copy again with the same window, so for the
+        /// others every call gives a new number: nothing proves that the content is still the same.
+        /// </summary>
+        public long Token()
+        {
+            nint owner = Owner();
+            if (owner == 0) return 1;
+            lock (_ownerGate) return owner == _ownerWindow && _offered != null ? (1L << 40) + _offers : -(++_foreign);
         }
 
         /// <summary>Names of the formats the clipboard owner offers.</summary>
@@ -209,8 +240,8 @@ namespace ShotMark.Platform.Linux
         // ---- owning ----
 
         /// <summary>
-        /// Puts data on the clipboard in every given format (format name -> bytes). False when the data
-        /// does not fit in one X request or the selection could not be taken.
+        /// Puts data of any size on the clipboard in every given format (format name -> bytes). False when the
+        /// selection could not be taken.
         /// </summary>
         public bool Offer(Dictionary<string, byte[]> formats)
         {
@@ -230,17 +261,17 @@ namespace ShotMark.Platform.Linux
 
                     long limit = (long)XExtendedMaxRequestSize(_ownerDisplay);
                     if (limit <= 0) limit = (long)XMaxRequestSize(_ownerDisplay);
-                    limit = limit * 4 - 1024;
+                    _requestLimit = limit * 4 - 1024;
 
                     var offered = new Dictionary<nint, byte[]>();
                     foreach (var pair in formats)
                     {
-                        if (pair.Value.Length > limit) return false; // would need an incremental transfer
                         offered[XInternAtom(_ownerDisplay, pair.Key, 0)] = pair.Value;
                     }
 
                     nint clipboard = XInternAtom(_ownerDisplay, "CLIPBOARD", 0);
                     _offered = offered;
+                    _offers++;
                     XSetSelectionOwner(_ownerDisplay, clipboard, _ownerWindow, 0);
                     XSync(_ownerDisplay, 0);
                     if (XGetSelectionOwner(_ownerDisplay, clipboard) == _ownerWindow) return true;
@@ -272,6 +303,11 @@ namespace ShotMark.Platform.Linux
                         XNextEvent(_ownerDisplay, &ev);
                         if (ev.type == SelectionClear) _offered = null; // someone else copied something
                         else if (ev.type == SelectionRequest) Answer(ref ev.selectionRequest);
+                        else if (ev.type == PropertyNotify && ev.property.state == PropertyDelete) SendNext(ev.property.window, ev.property.atom);
+                    }
+                    for (int i = _transfers.Count - 1; i >= 0; i--)
+                    {
+                        if (Environment.TickCount64 - _transfers[i].LastStep > IncrIdleMs) EndTransfer(_transfers[i]);
                     }
                 }
             }
@@ -298,9 +334,16 @@ namespace ShotMark.Platform.Linux
             }
             else if (offered != null && offered.TryGetValue(request.target, out byte[]? data))
             {
-                fixed (byte* p = data)
-                    XChangeProperty(_ownerDisplay, request.requestor, property, request.target, 8, PropModeReplace, p, data.Length);
-                ok = true;
+                if (data.Length > _requestLimit)
+                {
+                    ok = BeginTransfer(request.requestor, property, request.target, data);
+                }
+                else
+                {
+                    fixed (byte* p = data)
+                        XChangeProperty(_ownerDisplay, request.requestor, property, request.target, 8, PropModeReplace, p, data.Length);
+                    ok = true;
+                }
             }
 
             XEvent reply = default;
@@ -312,6 +355,44 @@ namespace ShotMark.Platform.Linux
             reply.selection.property = ok ? property : 0;
             reply.selection.time = request.time;
             XSendEvent(_ownerDisplay, request.requestor, 0, 0, &reply);
+            XFlush(_ownerDisplay);
+        }
+
+        /// <summary>Announces the size; the pieces follow as the requestor deletes the property.</summary>
+        private bool BeginTransfer(nint requestor, nint property, nint target, byte[] data)
+        {
+            _transfers.RemoveAll(t => t.Requestor == requestor && t.Property == property);
+            XSelectInput(_ownerDisplay, requestor, (nint)PropertyChangeMask); // before the property appears, or its removal could be missed
+            nint size = data.Length;
+            XChangeProperty(_ownerDisplay, requestor, property, XInternAtom(_ownerDisplay, "INCR", 0), 32, PropModeReplace, (byte*)&size, 1);
+            XSync(_ownerDisplay, 0);
+            if (X11Errors.LastError != 0) return false; // the window is gone
+            _transfers.Add(new Transfer { Requestor = requestor, Property = property, Target = target, Data = data, LastStep = Environment.TickCount64 });
+            return true;
+        }
+
+        private void SendNext(nint requestor, nint property)
+        {
+            var transfer = _transfers.Find(t => t.Requestor == requestor && t.Property == property);
+            if (transfer == null) return;
+
+            X11Errors.Install();
+            X11Errors.Clear();
+            int size = (int)Math.Min(Math.Min(IncrChunkBytes, _requestLimit), transfer.Data.Length - transfer.Sent);
+            fixed (byte* p = transfer.Data) // an empty piece tells that it was the last one
+                XChangeProperty(_ownerDisplay, requestor, property, transfer.Target, 8, PropModeReplace, p + transfer.Sent, size);
+            XSync(_ownerDisplay, 0);
+            transfer.Sent += size;
+            transfer.LastStep = Environment.TickCount64;
+            if (size == 0 || X11Errors.LastError != 0) EndTransfer(transfer);
+        }
+
+        private void EndTransfer(Transfer transfer)
+        {
+            _transfers.Remove(transfer);
+            if (_transfers.Exists(t => t.Requestor == transfer.Requestor)) return;
+            X11Errors.Install();
+            XSelectInput(_ownerDisplay, transfer.Requestor, 0); // an error only means that the window is gone
             XFlush(_ownerDisplay);
         }
 

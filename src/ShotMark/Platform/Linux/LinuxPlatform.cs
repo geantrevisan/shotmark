@@ -73,32 +73,32 @@ namespace ShotMark.Platform.Linux
         private PixelSize FallbackSize()
         {
             if (_waylandSize.Width > 0) return _waylandSize;
-            if (_waylandCapture?.CaptureDesktop(false) is WaylandCapture.Frame frame)
+            _waylandSize = new PixelSize(1920, 1080); // remembered too: asking may show a permission dialog
+            try
             {
-                _waylandSize = new PixelSize(frame.Width, frame.Height);
-                return _waylandSize;
+                if (_waylandCapture?.CaptureDesktop(false) is WaylandCapture.Frame frame) _waylandSize = new PixelSize(frame.Width, frame.Height);
             }
-            return new PixelSize(1920, 1080);
+            catch (Exception ex)
+            {
+                Log.Error("Descobrir o tamanho da tela", ex);
+            }
+            return _waylandSize;
         }
 
         public byte[] CaptureScreen(PixelRect area, bool includeCursor)
         {
             if (area.Width <= 0 || area.Height <= 0) return Array.Empty<byte>();
+            // On Wayland the X screen (XWayland) is no substitute: it is black where the native windows are.
+            if (_waylandCapture != null) return Crop(_waylandCapture.CaptureDesktop(includeCursor), area, VirtualScreen);
+            if (_x == null) throw new ScreenCaptureException(CaptureProblem!);
             try
             {
-                if (!_wayland && _x != null) return _x.Capture(area, includeCursor);
-
-                if (_waylandCapture?.CaptureDesktop(includeCursor) is WaylandCapture.Frame frame)
-                    return Crop(frame, area, VirtualScreen);
-
-                // Nothing worked on Wayland: XWayland at least shows the X11 applications.
-                if (_x != null) return _x.Capture(area, includeCursor);
+                return _x.Capture(area, includeCursor);
             }
             catch (Exception ex)
             {
-                Log.Error("Capturar a tela", ex);
+                throw new ScreenCaptureException("O servidor gráfico (X11) não entregou a imagem da tela. Tente de novo.", ex);
             }
-            return Black(area.Width, area.Height);
         }
 
         private static byte[] Black(int width, int height)
@@ -141,14 +141,29 @@ namespace ShotMark.Platform.Linux
                 {
                     if (_waylandCapture != null && _waylandCapture.AnyMethodPresent()) return null;
                     return "Nesta sessão Wayland o ShotMark não consegue capturar a tela: instale o xdg-desktop-portal do seu ambiente " +
-                           "(ou o grim, o gnome-screenshot ou o spectacle). No Wayland também não existem atalhos globais: crie um atalho " +
-                           "de teclado nas configurações do sistema para o comando \"ShotMark --capture\".";
+                           "(ou o grim, o gnome-screenshot ou o spectacle).";
                 }
                 if (_x == null)
                     return "Não foi possível conectar ao servidor gráfico (X11). Verifique se a variável DISPLAY está definida.";
                 return null;
             }
         }
+
+        /// <summary>
+        /// Recording takes a picture per frame. grim can do that a few times per second; the portal and the
+        /// desktop's screenshot tools take their time, flash, play a sound or ask for permission on each one.
+        /// </summary>
+        public string? RecordingProblem => _waylandCapture == null || _waylandCapture.Method == "grim"
+            ? null
+            : "Neste ambiente Wayland não dá para gravar a tela: o sistema só entrega fotos, uma de cada vez. " +
+              "Para gravar vídeo ou GIF, entre no sistema com uma sessão X11 (Xorg), ou use um ambiente compatível com o grim (Sway, Hyprland e parecidos).";
+
+        public string? ScrollCaptureProblem => !_wayland
+            ? null
+            : "A captura com rolagem não funciona no Wayland, que não deixa um programa rolar a janela de outro. " +
+              "Entre no sistema com uma sessão X11 (Xorg), ou capture a página em partes.";
+
+        public int MaxRecordingFps => _wayland ? 10 : 60;
 
         // ---- windows ----
 
@@ -205,16 +220,14 @@ namespace ShotMark.Platform.Linux
 
         public void ScrollWheel(int notchesDown) => _x?.Scroll(notchesDown);
 
-        public IHotkeyBackend CreateHotkeys()
-        {
-            // A Wayland compositor never delivers keys grabbed through XWayland while a native window has the focus.
-            if (_wayland || _x == null) return new NoHotkeys();
-            return new X11Hotkeys();
-        }
+        /// <summary>A Wayland compositor never delivers keys grabbed through XWayland while a native window has the focus.</summary>
+        public bool SupportsGlobalHotkeys => !_wayland && _x != null;
+
+        public IHotkeyBackend CreateHotkeys() => SupportsGlobalHotkeys ? new X11Hotkeys() : new NoHotkeys();
 
         public IDisposable? HookPrintScreen(Action<PrintScreenAction> onPress)
         {
-            if (_wayland || _x == null) return null;
+            if (!SupportsGlobalHotkeys) return null;
             try
             {
                 return X11PrintScreenHook.TryCreate(onPress);
@@ -261,6 +274,8 @@ namespace ShotMark.Platform.Linux
 
         public Bitmap? GetClipboardImage() => _clipboard.GetImage();
 
+        public long ClipboardToken => _clipboard.Token();
+
         public bool SetClipboardFiles(IReadOnlyList<string> paths) => _clipboard.SetFiles(paths);
 
         /// <summary>Text through the native selection: Avalonia's X11 clipboard does not serve other apps reliably.</summary>
@@ -274,6 +289,9 @@ namespace ShotMark.Platform.Linux
             return handle != null && handle.HandleDescriptor == "XID" ? handle.Handle : 0;
         }
 
+        /// <summary>X11 and Wayland have no way to leave a window out of the picture.</summary>
+        public bool CanExcludeFromCapture => false;
+
         public void ApplyTraits(Window window, WindowTraits traits)
         {
             try
@@ -282,6 +300,7 @@ namespace ShotMark.Platform.Linux
                 if (_x == null || xid == 0) return;
                 _x.SetClickThrough(xid, (traits & WindowTraits.ClickThrough) != 0);
                 if ((traits & WindowTraits.DarkTitleBar) != 0) _x.SetDarkVariant(xid);
+                if ((traits & WindowTraits.NoFocus) != 0) _x.RefuseFocus(xid);
                 // ExcludeFromCapture: X11 has no way to hide a window from XGetImage; callers keep such windows out of the captured area.
             }
             catch (Exception ex)

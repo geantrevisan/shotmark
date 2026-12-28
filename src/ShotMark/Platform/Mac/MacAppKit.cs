@@ -21,6 +21,21 @@ namespace ShotMark.Platform.Mac
 
         private static IntPtr Pasteboard() => ObjC.Send(ObjC.Class("NSPasteboard"), ObjC.Sel("generalPasteboard"));
 
+        /// <summary>Grows each time any program changes the pasteboard (0 = could not be read).</summary>
+        public static long ChangeCount()
+        {
+            try
+            {
+                using var pool = ObjC.Pool.Create();
+                IntPtr pasteboard = Pasteboard();
+                return pasteboard == IntPtr.Zero ? 0 : ObjC.GetInt(pasteboard, ObjC.Sel("changeCount"));
+            }
+            catch (Exception)
+            {
+                return 0;
+            }
+        }
+
         private static IntPtr Data(byte[] bytes)
         {
             fixed (byte* p = bytes)

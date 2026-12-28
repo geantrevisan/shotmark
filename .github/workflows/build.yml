@@ -12,9 +12,78 @@ jobs:
       matrix:
         os: [windows-latest, ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "8.0.x"
       - run: dotnet build ShotMark.sln -c Release
+
+      # Self-test: images, annotations, project files, export formats, settings.
+      - name: Autoteste (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q && sudo apt-get install -yq xvfb
+          xvfb-run -a dotnet src/ShotMark/bin/Release/net8.0/ShotMark.dll --smoke smoke-out
+      - name: Autoteste (macOS)
+        if: runner.os == 'macOS'
+        run: dotnet src/ShotMark/bin/Release/net8.0/ShotMark.dll --smoke smoke-out
+      - name: Autoteste (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $exe = (Get-ChildItem src/ShotMark/bin/Release -Recurse -Filter ShotMark.exe | Select-Object -First 1).FullName
+          $p = Start-Process $exe -ArgumentList '--smoke', 'smoke-out' -PassThru -Wait -RedirectStandardOutput smoke.txt
+          Get-Content smoke.txt; exit $p.ExitCode
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-${{ matrix.os }}
+          path: smoke-out
+
+  # The real thing on a real Windows: installs the same package users get and drives it with keyboard and mouse.
+  windows-e2e:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - run: dotnet publish src/ShotMark/ShotMark.csproj -c Release -r win-x64 -o publish/win-x64
+      - name: Instalador
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          & $iscc /DAppVersion=0.0.1 installer/ShotMark.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $p = Start-Process (Get-ChildItem dist/ShotMark-Setup-*.exe).FullName -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', '/LOG=setup.log' -PassThru
+          # Not -Wait: that would also wait for ShotMark, which the silent setup starts at the end.
+          if (-not $p.WaitForExit(180000)) { Get-Content setup.log -Tail 40; throw 'o instalador não terminou' }
+          if ($p.ExitCode -ne 0) { Get-Content setup.log -Tail 40; exit $p.ExitCode }
+          Get-Process ShotMark -ErrorAction SilentlyContinue | Stop-Process -Force
+          $exe = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' | Where-Object DisplayName -like 'ShotMark*').InstallLocation + 'ShotMark.exe'
+          "EXE=$exe" >> $env:GITHUB_ENV; $exe
+      - name: Uso real (teclado, mouse, área de transferência)
+        shell: pwsh
+        run: ./tests/e2e-windows.ps1 -Exe $env:EXE -Out e2e-out
+      - name: Desinstalar
+        shell: pwsh
+        run: |
+          $dir = Split-Path $env:EXE
+          Start-Process "$dir\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES'; Start-Sleep 15
+          if (Test-Path $env:EXE) { throw 'o desinstalador deixou o executável' }
+          if (-not (Test-Path "$([Environment]::GetFolderPath('MyPictures'))\ShotMark")) { throw 'a desinstalação apagou as capturas do usuário' }
+      - name: Atualizar (da versão publicada para esta, e com o app aberto)
+        if: success() || failure()
+        shell: pwsh
+        run: ./tests/update-windows.ps1 -Setup (Get-ChildItem dist/ShotMark-Setup-*.exe).FullName
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-e2e
+          path: |
+            e2e-out
+            setup.log

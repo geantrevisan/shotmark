@@ -80,7 +80,7 @@
                             </StackPanel>
                             <StackPanel>
                                 <TextBlock Theme="{StaticResource SettingTitle}" Text="Depois de selecionar a área"/>
-                                <TextBlock Theme="{StaticResource SettingDesc}" TextWrapping="Wrap" Text="Mostrar menu: escolha Editar, Copiar, Salvar, Fixar, Vídeo, GIF ou Rolagem. Direto no editor: abre a imagem na hora, sem menu. Só copiar: copia e avisa. A captura é sempre salva na biblioteca."/>
+                                <TextBlock Theme="{StaticResource SettingDesc}" TextWrapping="Wrap" Text="Mostrar menu: escolha Editar, Copiar, Salvar, Fixar, Texto, Vídeo, GIF ou Rolagem. Direto no editor: abre a imagem na hora, sem menu. Só copiar: copia e avisa. A captura é sempre salva na biblioteca."/>
                             </StackPanel>
                         </DockPanel>
                     </Border>
@@ -118,24 +118,24 @@
                     <TextBlock Theme="{StaticResource PageTitle}" Text="Captura"/>
                     <Border Theme="{StaticResource SettingCard}">
                         <DockPanel>
-                            <CheckBox x:Name="UsePrintScreen" DockPanel.Dock="Right" Theme="{StaticResource Switch}"/>
+                            <CheckBox x:Name="UsePrintScreen" DockPanel.Dock="Right" Theme="{StaticResource Switch}" IsCheckedChanged="UsePrintScreen_Changed"/>
                             <StackPanel>
                                 <TextBlock Theme="{StaticResource SettingTitle}" Text="Usar a tecla Print Screen"/>
                                 <TextBlock x:Name="PrintScreenDesc" Theme="{StaticResource SettingDesc}" Text="Print Screen: região ou elemento  ·  Alt+Print Screen: janela ativa  ·  Shift+Print Screen: tela inteira. Funciona em qualquer programa."/>
+                                <TextBlock x:Name="PrintScreenNote" Theme="{StaticResource SettingDesc}" Margin="0,6,0,0" IsVisible="False"/>
                             </StackPanel>
                         </DockPanel>
                     </Border>
                     <Border Theme="{StaticResource SettingCard}">
                         <DockPanel>
                             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                                <RadioButton x:Name="Delay0" Theme="{StaticResource Segment}" GroupName="Delay" Content="Sem atraso"/>
                                 <RadioButton x:Name="Delay3" Theme="{StaticResource Segment}" GroupName="Delay" Content="3 s"/>
                                 <RadioButton x:Name="Delay5" Theme="{StaticResource Segment}" GroupName="Delay" Content="5 s"/>
                                 <RadioButton x:Name="Delay10" Theme="{StaticResource Segment}" GroupName="Delay" Content="10 s"/>
                             </StackPanel>
                             <StackPanel>
                                 <TextBlock Theme="{StaticResource SettingTitle}" Text="Atraso da captura com atraso"/>
-                                <TextBlock Theme="{StaticResource SettingDesc}" Text="Tempo para abrir menus ou passar o mouse antes de capturar."/>
+                                <TextBlock Theme="{StaticResource SettingDesc}" Text="Tempo para abrir menus ou passar o mouse antes de capturar. Esc cancela a contagem."/>
                             </StackPanel>
                         </DockPanel>
                     </Border>
@@ -205,6 +205,7 @@
                     <TextBlock Theme="{StaticResource PageTitle}" Text="Atalhos"/>
                     <TextBlock Theme="{StaticResource SettingDesc}" Margin="0,-6,0,14"
                                Text="Clique no campo e pressione a combinação desejada. Backspace remove o atalho. Atalhos usados por outro programa são avisados na bandeja."/>
+                    <TextBlock x:Name="HotkeyWarning" Margin="0,-6,0,14" Foreground="{StaticResource Danger}" TextWrapping="Wrap" IsVisible="False"/>
                     <Border Theme="{StaticResource SettingCard}">
                         <DockPanel>
                             <ui:HotkeyBox x:Name="HkRegion" DockPanel.Dock="Right"/>
@@ -233,6 +234,12 @@
                         <DockPanel>
                             <ui:HotkeyBox x:Name="HkDelayed" DockPanel.Dock="Right"/>
                             <TextBlock Theme="{StaticResource SettingTitle}" Text="Captura com atraso" VerticalAlignment="Center"/>
+                        </DockPanel>
+                    </Border>
+                    <Border Theme="{StaticResource SettingCard}">
+                        <DockPanel>
+                            <ui:HotkeyBox x:Name="HkOcr" DockPanel.Dock="Right"/>
+                            <TextBlock Theme="{StaticResource SettingTitle}" Text="Copiar texto da tela (OCR)" VerticalAlignment="Center"/>
                         </DockPanel>
                     </Border>
                 </StackPanel>

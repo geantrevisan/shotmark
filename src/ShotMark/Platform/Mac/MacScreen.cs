@@ -361,7 +361,11 @@ namespace ShotMark.Platform.Mac
                 }
             }
 
-            // Opaque result whatever happened above (a black frame when capturing is impossible).
+            if (!done)
+                throw new ScreenCaptureException("O macOS não entregou a imagem da tela. Confira a permissão em Ajustes do Sistema › " +
+                                                 "Privacidade e Segurança › Gravação de Tela e abra o ShotMark novamente.");
+
+            // Opaque result, whatever the alpha of the picture.
             fixed (byte* p = buffer)
             {
                 uint* px = (uint*)p;
@@ -438,7 +442,7 @@ namespace ShotMark.Platform.Mac
         {
             const string tool = "/usr/sbin/screencapture";
             if (!File.Exists(tool)) return false;
-            string file = Path.Combine(Path.GetTempPath(), "shotmark-" + Guid.NewGuid().ToString("N") + ".png");
+            string file = TempFolder.NewFile("captura", ".png");
             try
             {
                 var psi = new ProcessStartInfo(tool) { UseShellExecute = false, CreateNoWindow = true };

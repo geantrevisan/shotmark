@@ -10,15 +10,19 @@ namespace ShotMark.Core
     /// <summary>Writes a one-page PDF containing the image (JPEG-compressed), page sized to the image.</summary>
     public static class PdfWriter
     {
+        private const double MaxPagePoints = 14400;
+
         public static void WriteImage(Bitmap image, string path, int jpegQuality = 92)
         {
             // JPEG has no alpha: the encoder flattens onto white first.
             byte[] jpeg = ImageUtil.EncodeJpeg(image, jpegQuality);
 
             int w = image.PixelSize.Width, h = image.PixelSize.Height;
-            // 96 px per inch → 72 pt per inch.
-            string pw = (w * 0.75).ToString("0.##", CultureInfo.InvariantCulture);
-            string ph = (h * 0.75).ToString("0.##", CultureInfo.InvariantCulture);
+            // 96 px per inch → 72 pt per inch. A long scrolling capture gets a smaller page with the same pixels:
+            // Acrobat refuses pages above 14400 pt.
+            double scale = Math.Min(0.75, MaxPagePoints / Math.Max(w, h));
+            string pw = Math.Max(1, w * scale).ToString("0.##", CultureInfo.InvariantCulture);
+            string ph = Math.Max(1, h * scale).ToString("0.##", CultureInfo.InvariantCulture);
             string content = $"q {pw} 0 0 {ph} 0 0 cm /Im0 Do Q";
 
             using var fs = File.Create(path);

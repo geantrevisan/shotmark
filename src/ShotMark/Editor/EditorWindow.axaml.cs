@@ -4,8 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using Avalonia;
-using Avalonia.Animation;
-using Avalonia.Animation.Easings;
+using Avalonia.Collections;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Input;
@@ -34,7 +33,7 @@ namespace ShotMark.Editor
 
         private static readonly Dictionary<EditorTool, string> ToolHints = new Dictionary<EditorTool, string>
         {
-            [EditorTool.Select] = "Clique ou arraste um retângulo para selecionar (Shift soma). Duplo clique edita textos. Ctrl+C / Ctrl+V copiam camadas.",
+            [EditorTool.Select] = "Clique ou arraste um retângulo para selecionar (Shift soma). Duplo clique edita textos e passos. Ctrl+C / Ctrl+V copiam camadas.",
             [EditorTool.Arrow] = "Arraste para desenhar uma seta. Shift prende em 45°.",
             [EditorTool.Line] = "Arraste para desenhar uma linha. Shift prende em 45°.",
             [EditorTool.Rectangle] = "Arraste para desenhar um retângulo. Shift: quadrado.",
@@ -44,9 +43,10 @@ namespace ShotMark.Editor
             [EditorTool.Text] = "Clique onde o texto deve começar.",
             [EditorTool.Callout] = "Clique para inserir um balão de texto.",
             [EditorTool.Step] = "Clique para inserir o próximo número.",
-            [EditorTool.Pixelate] = "Arraste sobre dados sensíveis para ocultá-los. A espessura controla o tamanho dos blocos.",
-            [EditorTool.Crop] = "Arraste a área que deve permanecer.",
-            [EditorTool.Blur] = "Arraste sobre a área para desfocar. A espessura controla a intensidade.",
+            [EditorTool.Redact] = "Arraste sobre dados sensíveis: a tarja cobre tudo com uma cor sólida e é a forma mais segura de ocultar.",
+            [EditorTool.Pixelate] = "Arraste para cobrir a área com um mosaico (não usa os dados escondidos). A espessura controla os blocos.",
+            [EditorTool.Crop] = "Arraste a área que deve permanecer, ajuste pelas alças e aperte Enter para aplicar ou Esc para cancelar.",
+            [EditorTool.Blur] = "Só efeito visual: não protege dados, use Tarja (O) ou Pixelizar (B). A espessura controla a intensidade.",
             [EditorTool.Spotlight] = "Arraste a área de destaque: o resto da imagem fica escurecido.",
             [EditorTool.Stamp] = "Escolha o carimbo e clique na imagem. Arraste a alça para mudar o tamanho.",
             [EditorTool.Magnify] = "Arraste sobre um detalhe para ampliá-lo dentro de uma lupa.",
@@ -67,20 +67,13 @@ namespace ShotMark.Editor
         private TextBox? _inlineBox;
         private TextEditRequest? _inlineRequest;
         private bool _closingInline;
+        private bool _inlineHold;
+        private bool _undoStepTaken;
         private Point _dragStart;
         private bool _dragArmed;
         private bool _dragging;
         private bool _opened;
-        private List<LibraryItem> _libraryAll = new List<LibraryItem>();
-        private Dictionary<string, LibraryItem> _libraryCache = new Dictionary<string, LibraryItem>(StringComparer.OrdinalIgnoreCase);
-        private int _libraryGeneration;
         private Bitmap? _backgroundThumbSource;
-
-        /// <summary>Layers copied with Ctrl+C travel on the clipboard under this private format.</summary>
-        private static readonly DataFormat<string> LayersClipboardFormat = DataFormat.CreateStringApplicationFormat("ShotMark.Layers");
-
-        /// <summary>The copied layers when the system clipboard refused them (they then only paste inside this window).</summary>
-        private string? _layersFallback;
 
         private static readonly string[] FontChoices =
         {
@@ -109,17 +102,30 @@ namespace ShotMark.Editor
                 rb.IsCheckedChanged += Tool_Checked;
             }
             BuildToolLabels();
-            SetRailExpanded(AppSettings.Current.ToolRailExpanded, animate: false);
+            SetRailExpanded(AppSettings.Current.ToolRailExpanded);
 
             Surface.TextEditRequested += Surface_TextEditRequested;
             BuildFontMenu();
-            Surface.BeforeChange += (_, _) => _history.Push(TakeSnapshot());
+            Surface.BeforeChange += (_, _) =>
+            {
+                if (!_undoStepTaken) _history.Push(TakeSnapshot());
+                _lastPropertyEditTarget = null; // a slider move after this is a step of its own
+            };
+            Surface.ChangeCancelled += (_, _) =>
+            {
+                _history.CancelPush();
+                UpdateUi();
+            };
+            Surface.StepEditRequested += (_, step) => EditStepNumber(step);
+            Surface.ToolRequested += (_, tool) => SelectTool(tool);
+            Surface.CropChanged += (_, _) => OnCropChanged();
+            Surface.LockedLayersSkipped += (_, _) => SetStatus("Camada travada: clique no cadeado, no painel Camadas, para poder alterá-la.");
             Surface.Changed += (_, _) => OnDocumentChanged();
             Surface.SelectionChanged += (_, _) => OnSelectionChanged();
             Surface.Tool = EditorTool.Arrow;
 
-            _autosave = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1.5) };
-            _autosave.Tick += async (_, _) =>
+            _autosave = new DispatcherTimer { Interval = AutosaveDelay };
+            _autosave.Tick += (_, _) =>
             {
                 _autosave.Stop();
                 if (Surface.IsDragging)
@@ -128,12 +134,9 @@ namespace ShotMark.Editor
                     return;
                 }
                 SaveCurrent(showStatus: false);
-                // Keep the clipboard in sync with the edits, so Ctrl+V elsewhere pastes the annotated image.
-                if (!AppSettings.Current.CopyEditsToClipboard || _doc == null || _doc.Annotations.Count == 0) return;
-                if (await ClipboardHasLayersAsync()) return;
-                using var edited = Flattened();
-                if (edited != null) await ImageClipboard.SetAsync(edited);
             };
+            InitSaving();
+            InitView();
 
             // Size to the user's screen (or reuse the last position) instead of a fixed 1360×860.
             WindowFit.SizeToMonitor(this, 0.85, 0.88, 2000, 1300,
@@ -152,6 +155,10 @@ namespace ShotMark.Editor
             {
                 _opened = true;
                 PlatformServices.Current.ApplyTraits(this, WindowTraits.DarkTitleBar);
+                int rescued = RescueCopies.Restore();
+                if (rescued > 0) SetStatus(rescued == 1
+                    ? "Uma captura que não pôde ser salva da última vez foi recuperada para a biblioteca."
+                    : $"{rescued} capturas que não puderam ser salvas da última vez foram recuperadas para a biblioteca.");
                 RefreshLibrary();
             };
             Closing += Window_Closing;
@@ -181,12 +188,29 @@ namespace ShotMark.Editor
         public void ApplySettings()
         {
             var s = AppSettings.Current;
-            if (Surface.Selected != null) return; // don't restyle the selected layer
-            _suppressPropertyEdit = true;
-            PickColor(s.DefaultColor);
-            ThicknessSlider.Value = Math.Max(ThicknessSlider.Minimum, Math.Min(ThicknessSlider.Maximum, s.DefaultThickness));
-            FontSlider.Value = Math.Max(FontSlider.Minimum, Math.Min(FontSlider.Maximum, s.DefaultFontSize));
-            _suppressPropertyEdit = false;
+            ShowHotkeyHints(s);
+            Surface.CurrentColor = ColorUtil.Parse(s.DefaultColor);
+            Surface.CurrentThickness = Math.Max(ThicknessSlider.Minimum, Math.Min(ThicknessSlider.Maximum, s.DefaultThickness));
+            Surface.CurrentFontSize = Math.Max(FontSlider.Minimum, Math.Min(FontSlider.Maximum, s.DefaultFontSize));
+            // With a layer selected the toolbar shows that layer; the new defaults appear when it is deselected.
+            if (Surface.Selected == null) ShowDefaultsInToolbar();
+        }
+
+        /// <summary>The global hotkeys are the user's choice (most start empty): show the ones really in use.</summary>
+        private void ShowHotkeyHints(AppSettings s)
+        {
+            bool system = !PlatformServices.Current.SupportsGlobalHotkeys;
+            bool none = system || (!s.UsePrintScreenKey && s.RegionHotkey.IsEmpty);
+            EmptyHintBefore.Text = none ? "Clique em " : "Aperte ";
+            EmptyHintKey.Text = none ? "Nova captura" : s.UsePrintScreenKey ? "Print Screen" : s.RegionHotkey.ToString().Replace(" + ", "+");
+            EmptyHintAfter.Text = system ? " ou use um atalho do sistema (veja Configurações › Atalhos)," : none ? "," : " em qualquer programa,";
+
+            string key = !s.FullScreenHotkey.IsEmpty ? s.FullScreenHotkey.ToString().Replace(" + ", "+")
+                : s.UsePrintScreenKey ? "Shift+Print Screen" : "";
+            ToolTip.SetTip(CaptureFullButton, "Capturar todas as telas" + (key.Length > 0 ? $"  ({key})" : ""));
+            var repeat = s.RepeatHotkey;
+            RepeatRegionItem.InputGesture = repeat.IsEmpty ? null
+                : new KeyGesture(KeyMap.FromVirtualKey(repeat.Key), KeyMap.FromModifiers(repeat.Modifiers));
         }
 
         public void RefreshLibraryPublic() => RefreshLibrary();
@@ -196,10 +220,19 @@ namespace ShotMark.Editor
         public void OpenDocument(CaptureDocument doc)
         {
             _openRequest++;
+            if (ReferenceEquals(doc, _doc)) return; // opening it again would only forget the undo steps
+            doc.Deleted = false;
             CloseInlineEditor(commit: true);
+            FlushClipboard();
             SaveCurrent(showStatus: false);
+            bool unsaved = _unsaved.Remove(doc);
             _doc = doc;
-            _dirty = doc.FilePath == null;   // new captures/imports get saved into the library
+            _dirty = doc.FilePath == null || unsaved;   // new captures/imports get saved into the library
+            _firstSavePending = doc.FilePath != null && DocumentStore.IsPending(doc.FilePath);
+            _saving = _writing.GetValueOrDefault(doc) ?? Task.CompletedTask;
+            _saveFailures = 0;
+            _autosave.Interval = AutosaveDelay;
+            ResetClipboardSync();
             _history.Clear();
             _lastWidth = doc.Image.PixelSize.Width;
             _lastHeight = doc.Image.PixelSize.Height;
@@ -208,10 +241,14 @@ namespace ShotMark.Editor
             Dispatcher.UIThread.Post(ZoomToFit, DispatcherPriority.Loaded);
             if (_dirty) SaveCurrent(showStatus: false);
             RebuildLayers();
+            _selectOpenInLibrary = true;
             RefreshLibrary();
             UpdateUi();
             SetStatus($"Aberto: {doc.DisplayName}");
         }
+
+        /// <summary>Opens a project or image file (command line, "Open with").</summary>
+        public void OpenFile(string path) => OpenPath(path);
 
         private int _openRequest;
 
@@ -223,9 +260,15 @@ namespace ShotMark.Editor
                 CaptureDocument doc;
                 if (string.Equals(Path.GetExtension(path), DocumentStore.Extension, StringComparison.OrdinalIgnoreCase))
                 {
-                    if (_doc?.FilePath != null && string.Equals(Path.GetFullPath(_doc.FilePath), Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase))
+                    if (SamePath(_doc?.FilePath, path)) return;
+                    if (_unsaved.Find(d => SamePath(d.FilePath, path)) is { } kept)
+                    {
+                        OpenDocument(kept); // newer than the file, which could not be written
                         return;
+                    }
                     doc = await Task.Run(() => DocumentStore.Load(path));
+                    // Its last save was still running and failed meanwhile: the edits are only in memory.
+                    doc = _unsaved.Find(d => SamePath(d.FilePath, path)) ?? doc;
                 }
                 else
                 {
@@ -240,29 +283,6 @@ namespace ShotMark.Editor
             }
         }
 
-        /// <summary>Saves pending edits. The document is read right away; the file is written in the background.</summary>
-        private async void SaveCurrent(bool showStatus)
-        {
-            _autosave.Stop();
-            if (_doc == null || !_dirty) return;
-            var doc = _doc;
-            _dirty = false;
-            try
-            {
-                var saving = DocumentStore.SaveAsync(doc, doc.FilePath ?? Library.NewPath());
-                await saving;
-                if (showStatus) SetStatus($"Salvo em {doc.FilePath}");
-                RefreshLibrary();
-            }
-            catch (Exception ex)
-            {
-                Log.Error("Salvar captura", ex);
-                if (ReferenceEquals(doc, _doc)) _dirty = true; // still unsaved: the next edit or Ctrl+S tries again
-                SetStatus("Erro ao salvar: " + ex.Message);
-            }
-            UpdateUi();
-        }
-
         private void OnDocumentChanged()
         {
             if (_doc != null && (_doc.Image.PixelSize.Width != _lastWidth || _doc.Image.PixelSize.Height != _lastHeight))
@@ -274,7 +294,9 @@ namespace ShotMark.Editor
             }
             _dirty = true;
             _autosave.Stop();
+            _autosave.Interval = AutosaveDelay;
             _autosave.Start();
+            QueueClipboardSync();
             RebuildLayers();
             UpdateUi();
         }
@@ -282,7 +304,7 @@ namespace ShotMark.Editor
         private EditorSnapshot TakeSnapshot()
         {
             if (_doc == null) throw new InvalidOperationException("Nenhum documento aberto.");
-            return new EditorSnapshot(_doc.Image, AnnotationSerializer.Serialize(_doc.Annotations));
+            return new EditorSnapshot(_doc.Image, _doc.Annotations);
         }
 
         private void Restore(EditorSnapshot s)
@@ -290,7 +312,7 @@ namespace ShotMark.Editor
             if (_doc == null) return;
             bool sizeChanged = s.Image.PixelSize != _doc.Image.PixelSize;
             _doc.Image = s.Image;
-            _doc.Annotations = AnnotationSerializer.Deserialize(s.AnnotationsJson);
+            _doc.Annotations = s.RestoreAnnotations();
             Surface.SetDocument(_doc);
             if (sizeChanged) Dispatcher.UIThread.Post(ZoomToFit, DispatcherPriority.Loaded);
             OnDocumentChanged();
@@ -310,47 +332,19 @@ namespace ShotMark.Editor
             if (s != null) Restore(s);
         }
 
-        private async Task<bool> ClipboardHasLayersAsync()
-        {
-            if (_layersFallback != null) return true;
-            try
-            {
-                var clipboard = Clipboard;
-                if (clipboard == null) return false;
-                var formats = await clipboard.GetDataFormatsAsync();
-                return formats.Contains(LayersClipboardFormat);
-            }
-            catch (Exception)
-            {
-                return false;
-            }
-        }
-
-        private async Task<string?> ClipboardLayersAsync()
-        {
-            try
-            {
-                var clipboard = Clipboard;
-                if (clipboard != null)
-                {
-                    var formats = await clipboard.GetDataFormatsAsync();
-                    if (formats.Contains(LayersClipboardFormat))
-                    {
-                        string? json = await clipboard.TryGetValueAsync(LayersClipboardFormat);
-                        if (!string.IsNullOrEmpty(json)) return json;
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                Log.Error("Ler camadas da área de transferência", ex);
-            }
-            return _layersFallback;
-        }
-
         private Bitmap? Flattened() => _doc == null ? null : ImageUtil.Flatten(_doc.Image, _doc.Annotations);
 
-        /// <summary>Ctrl+C: selected layers if any, otherwise the whole annotated image.</summary>
+        /// <summary>
+        /// The image for something the user asked for (copy, export, print…). A crop still being adjusted is applied
+        /// first: what was left out on screen must not go along.
+        /// </summary>
+        private Bitmap? FinishedImage()
+        {
+            Surface.ApplyPendingCrop();
+            return Flattened();
+        }
+
+        /// <summary>Ctrl+C: the annotated image; with layers selected, ShotMark itself pastes the layers.</summary>
         private async void CopySmart()
         {
             var json = Surface.CopySelection();
@@ -360,58 +354,40 @@ namespace ShotMark.Editor
                 return;
             }
             int count = Surface.SelectedItems.Count;
-            try
+            using var img = Flattened();
+            if (img == null) return;
+            if (await CopyImageAsync(img, json))
             {
-                _layersFallback = null;
-                var clipboard = Clipboard;
-                bool onSystem = false;
-                if (clipboard != null)
-                {
-                    try
-                    {
-                        await clipboard.SetValueAsync(LayersClipboardFormat, json);
-                        onSystem = true;
-                    }
-                    catch (Exception ex)
-                    {
-                        Log.Error("Copiar camadas", ex);
-                    }
-                }
-                if (!onSystem) _layersFallback = json;
-                SetStatus($"{count} camada(s) copiada(s). Ctrl+V cola aqui ou em outra captura · Ctrl+Shift+C copia a imagem.");
+                SetStatus($"Copiado: a imagem para outros programas e {(count == 1 ? "1 camada" : $"{count} camadas")} para colar (Ctrl+V) no ShotMark.");
             }
-            catch (Exception ex)
+            else
             {
-                SetStatus("Não foi possível copiar: " + ex.Message);
+                ImageClipboard.KeepLayers(json);
+                SetStatus((count == 1 ? "1 camada copiada" : $"{count} camadas copiadas") + " só para o ShotMark: outro programa está usando a área de transferência.");
             }
         }
 
         /// <summary>Ctrl+V: layers copied from ShotMark, otherwise an image/file as a new capture.</summary>
         private async void PasteSmart()
         {
-            try
+            if (_doc != null && ImageClipboard.Layers is string json)
             {
-                if (_doc != null && await ClipboardLayersAsync() is string json)
-                {
-                    if (Surface.Tool != EditorTool.Select) SelectTool(EditorTool.Select);
-                    if (Surface.PasteLayers(json)) SetStatus("Camadas coladas.");
-                    return;
-                }
-            }
-            catch (Exception ex)
-            {
-                Log.Error("Colar camadas", ex);
+                if (Surface.Tool != EditorTool.Select) SelectTool(EditorTool.Select);
+                if (Surface.PasteLayers(json)) SetStatus("Camadas coladas.");
+                return;
             }
             await PasteFromClipboardAsync();
         }
 
         private async void CopyToClipboard()
         {
-            using var img = Flattened();
-            if (img == null) return;
-            bool ok = await ImageClipboard.SetAsync(img);
-            if (ok) _layersFallback = null;
-            SetStatus(ok
+            using var img = FinishedImage();
+            if (img == null)
+            {
+                SetStatus(NoDocumentText);
+                return;
+            }
+            SetStatus(await CopyImageAsync(img, null)
                 ? "Imagem copiada para a área de transferência."
                 : "Não foi possível copiar: outro programa está usando a área de transferência.");
         }
@@ -423,14 +399,15 @@ namespace ShotMark.Editor
                 var img = PlatformServices.Current.GetClipboardImage();
                 if (img != null)
                 {
-                    OpenDocument(new CaptureDocument(ImageUtil.Normalize(img, dropAlpha: true)));
+                    // Transparency is kept: sources without a real alpha channel are already read as opaque.
+                    OpenDocument(new CaptureDocument(ImageUtil.Normalize(img)));
                     return;
                 }
                 var clipboard = Clipboard;
-                if (clipboard == null) return;
-                var files = await clipboard.TryGetFilesAsync();
+                var files = clipboard == null ? null : await clipboard.TryGetFilesAsync();
                 string? file = files?.Select(f => f.TryGetLocalPath()).FirstOrDefault(p => !string.IsNullOrEmpty(p));
                 if (file != null) OpenPath(file);
+                else SetStatus("Não há imagem na área de transferência para colar.");
             }
             catch (Exception ex)
             {
@@ -451,6 +428,8 @@ namespace ShotMark.Editor
             LayerDuplicateButton.IsEnabled = sel;
             LayerRenameButton.IsEnabled = Surface.SelectedItems.Count == 1;
             LayerDeleteButton.IsEnabled = sel;
+            foreach (var b in new[] { SaveButton, ExportButton, CopyButton, ImageMenuButton, PinButton, PrintButton, DragOutButton, MoreButton, OcrButton })
+                b.IsEnabled = has;
             SizeText.Text = has ? $"{_doc!.Image.PixelSize.Width} × {_doc.Image.PixelSize.Height} px" : "";
             Title = has ? $"{_doc!.DisplayName}{(_dirty ? " •" : "")} — ShotMark" : "ShotMark";
             EmptyHint.IsVisible = !has;
@@ -458,31 +437,14 @@ namespace ShotMark.Editor
             UpdateFontPanel();
         }
 
+        private const string NoDocumentText = "Abra ou capture uma imagem primeiro.";
+
         private void SetStatus(string text) => StatusText.Text = text;
 
         private void OnSelectionChanged()
         {
-            var sel = Surface.Selected;
-            if (sel != null)
-            {
-                // Reflect the selected annotation's properties in the toolbar.
-                _suppressPropertyEdit = true;
-                ThicknessSlider.Value = Math.Max(ThicknessSlider.Minimum, Math.Min(ThicknessSlider.Maximum, sel.Thickness));
-                if (sel is TextAnnotation ta)
-                {
-                    FontSlider.Value = Math.Max(FontSlider.Minimum, Math.Min(FontSlider.Maximum, ta.FontSize));
-                    FontFamilyText.Text = ta.FontFamilyName;
-                    BoldToggle.IsChecked = ta.Bold;
-                    ItalicToggle.IsChecked = ta.Italic;
-                }
-                DashedToggle.IsChecked = sel.Dashed;
-                if (sel is ArrowAnnotation arrow) DoubleHeadToggle.IsChecked = arrow.DoubleHead;
-                OpacitySlider.Value = Math.Round(Math.Max(0.1, Math.Min(1, sel.Opacity)) * 100);
-                if (sel is RectangleAnnotation ra) FillToggle.IsChecked = ra.Filled;
-                else if (sel is EllipseAnnotation ea) FillToggle.IsChecked = ea.Filled;
-                HighlightSwatch(sel.ColorHex);
-                _suppressPropertyEdit = false;
-            }
+            if (Surface.Selected is Annotation sel) ShowInToolbar(sel);
+            else ShowDefaultsInToolbar();
             SyncLayerSelection();
             UpdateUi();
         }
@@ -503,7 +465,24 @@ namespace ShotMark.Editor
             DoubleHeadToggle.IsVisible = t == EditorTool.Arrow || selected is ArrowAnnotation;
             StampPanel.IsVisible = t == EditorTool.Stamp || selected is StampAnnotation;
             RestartStepsButton.IsVisible = t == EditorTool.Step;
+            CropPanel.IsVisible = t == EditorTool.Crop;
+            // Layers that cover something are always opaque.
+            bool opacity = selected != null ? !selected.AlwaysOpaque : !(t is EditorTool.Redact or EditorTool.Pixelate or EditorTool.Blur);
+            OpacityLabel.IsVisible = OpacitySlider.IsVisible = OpacityText.IsVisible = opacity;
         }
+
+        // ---- crop --------------------------------------------------------------------
+
+        private void OnCropChanged()
+        {
+            var r = Surface.PendingCrop;
+            CropApplyButton.IsEnabled = CropCancelButton.IsEnabled = r != null;
+            SetStatus(r == null ? "" : $"Recorte: {r.Value.Width} × {r.Value.Height} px. Enter aplica · Esc cancela.");
+        }
+
+        private void CropApply_Click(object? sender, RoutedEventArgs e) => Surface.ApplyPendingCrop();
+
+        private void CropCancel_Click(object? sender, RoutedEventArgs e) => Surface.CancelPendingCrop();
 
         // ---- text style, line style, stamps, steps ------------------------------------
 
@@ -529,20 +508,22 @@ namespace ShotMark.Editor
                     FontFamilyText.Text = name;
                     Surface.CurrentFontFamily = name;
                     EditSelected(a => { if (a is TextAnnotation ta) ta.FontFamilyName = name; });
-                    if (_inlineBox != null) _inlineBox.FontFamily = Fonts.Resolve(name);
                 };
                 FontMenu.Items.Add(item);
             }
         }
 
-        private void FontFamily_Click(object? sender, RoutedEventArgs e) => OpenButtonMenu(sender);
+        private void FontFamily_Click(object? sender, RoutedEventArgs e)
+        {
+            HoldInlineEditor(); // the menu takes the focus; closing it gives it back
+            OpenButtonMenu(sender);
+        }
 
         private void Bold_Click(object? sender, RoutedEventArgs e)
         {
             bool on = BoldToggle.IsChecked == true;
             Surface.CurrentBold = on;
             EditSelected(a => { if (a is TextAnnotation ta) ta.Bold = on; });
-            if (_inlineBox != null) _inlineBox.FontWeight = on ? FontWeight.SemiBold : FontWeight.Normal;
         }
 
         private void Italic_Click(object? sender, RoutedEventArgs e)
@@ -550,12 +531,11 @@ namespace ShotMark.Editor
             bool on = ItalicToggle.IsChecked == true;
             Surface.CurrentItalic = on;
             EditSelected(a => { if (a is TextAnnotation ta) ta.Italic = on; });
-            if (_inlineBox != null) _inlineBox.FontStyle = on ? FontStyle.Italic : FontStyle.Normal;
         }
 
         private void Dashed_Changed(object? sender, RoutedEventArgs e)
         {
-            if (Surface == null) return;
+            if (Surface == null || _suppressPropertyEdit) return;
             bool on = DashedToggle.IsChecked == true;
             Surface.CurrentDashed = on;
             EditSelected(a =>
@@ -566,7 +546,7 @@ namespace ShotMark.Editor
 
         private void DoubleHead_Changed(object? sender, RoutedEventArgs e)
         {
-            if (Surface == null) return;
+            if (Surface == null || _suppressPropertyEdit) return;
             bool on = DoubleHeadToggle.IsChecked == true;
             Surface.CurrentDoubleHead = on;
             EditSelected(a => { if (a is ArrowAnnotation ar) ar.DoubleHead = on; });
@@ -574,7 +554,7 @@ namespace ShotMark.Editor
 
         private void Stamp_Checked(object? sender, RoutedEventArgs e)
         {
-            if (Surface == null || sender is not RadioButton rb || rb.IsChecked != true || rb.Tag is not string kind) return;
+            if (Surface == null || _suppressPropertyEdit || sender is not RadioButton rb || rb.IsChecked != true || rb.Tag is not string kind) return;
             Surface.CurrentStamp = kind;
             EditSelected(a => { if (a is StampAnnotation st) st.Kind = kind; });
         }
@@ -585,38 +565,39 @@ namespace ShotMark.Editor
             SetStatus("O próximo passo será o número 1.");
         }
 
+        private async void EditStepNumber(StepAnnotation step)
+        {
+            var answer = await TextInputDialog.ShowAsync(this, "Número do passo", step.Number.ToString());
+            if (answer == null || _doc == null || !_doc.Annotations.Contains(step)) return;
+            if (!int.TryParse(answer.Trim(), out int number) || number < 0 || number > 9999)
+            {
+                SetStatus("Informe um número entre 0 e 9999.");
+                return;
+            }
+            if (number != step.Number) Surface.ChangeLayer(step, _ => step.Number = number);
+        }
+
         // ---- in-place text editor ------------------------------------------------------
 
         private void Surface_TextEditRequested(object? sender, TextEditRequest request)
         {
             CloseInlineEditor(commit: true);
-            var ta = request.Annotation;
-            var color = ta.StrokeColor;
-            // The box's border sits outside the text: the first glyph stays exactly where the layer draws it.
-            double border = 1.5 / Math.Max(0.05, _zoom);
+            // An existing layer is styled on a copy while typing: Esc must leave it as it was.
+            var ta = request.IsNew ? request.Annotation
+                : (TextAnnotation)AnnotationSerializer.Clone(new List<Annotation> { request.Annotation })[0];
             var box = new TextBox
             {
                 Text = ta.Text,
                 AcceptsReturn = true,
                 AcceptsTab = false,
                 TextWrapping = TextWrapping.NoWrap,
-                FontFamily = ta.Typeface.FontFamily,
-                FontWeight = ta.Bold ? FontWeight.SemiBold : FontWeight.Normal,
-                FontStyle = ta.Italic ? FontStyle.Italic : FontStyle.Normal,
-                FontSize = ta.FontSize,
-                MinWidth = Math.Max(40, ta.FontSize * 2),
                 MinHeight = 0,
-                BorderThickness = new Thickness(border),
                 BorderBrush = Res.Brush("Accent"),
-                Padding = ta.Callout ? new Thickness(ta.Padding) : new Thickness(0),
-                Background = ta.Callout ? new SolidColorBrush(color) : new SolidColorBrush(Color.FromArgb(0x55, 0, 0, 0)),
-                Foreground = ta.Callout
-                    ? (ColorUtil.IsLight(color) ? Brushes.Black : Brushes.White)
-                    : new SolidColorBrush(color),
-                CaretBrush = ta.Callout && ColorUtil.IsLight(color) ? Brushes.Black : Brushes.White,
+                // The box's border sits outside the text: the first glyph stays exactly where the layer draws it.
+                BorderThickness = new Thickness(1.5 / Math.Max(0.05, ViewScale)),
                 Tag = ta,
             };
-            PlaceInlineBox(box);
+            StyleInlineBox(box, ta);
             box.AddHandler(KeyDownEvent, (_, e) =>
             {
                 if (e.Key == Key.Escape)
@@ -632,12 +613,15 @@ namespace ShotMark.Editor
             }, RoutingStrategies.Tunnel);
             box.LostFocus += (_, _) =>
             {
-                // A menu of this window (font list) takes the focus for a moment; the edit goes on after it.
-                if (ReferenceEquals(_inlineBox, box)) CloseInlineEditor(commit: true);
+                if (!ReferenceEquals(_inlineBox, box) || _inlineHold) return;
+                // The colour, size and style controls act on the text being typed, so it keeps the focus.
+                if (ContextBar.IsKeyboardFocusWithin) FocusInlineBox();
+                else CloseInlineEditor(commit: true);
             };
 
             _inlineBox = box;
             _inlineRequest = request;
+            if (!request.IsNew) ShowInToolbar(ta);
             EditLayer.Children.Add(box);
             SetStatus("Digite o texto. Enter quebra a linha · Ctrl+Enter ou clique fora para concluir · Esc cancela.");
             Dispatcher.UIThread.Post(() =>
@@ -647,6 +631,67 @@ namespace ShotMark.Editor
                 box.CaretIndex = (box.Text ?? "").Length;
                 if (!request.IsNew) box.SelectAll();
             }, DispatcherPriority.Input);
+        }
+
+        /// <summary>Makes the in-place editor look like the layer being typed.</summary>
+        private void StyleInlineBox(TextBox box, TextAnnotation ta)
+        {
+            var color = ta.StrokeColor;
+            bool darkText = ta.Callout && ColorUtil.IsLight(color);
+            box.FontFamily = ta.Typeface.FontFamily;
+            box.FontWeight = ta.Bold ? FontWeight.SemiBold : FontWeight.Normal;
+            box.FontStyle = ta.Italic ? FontStyle.Italic : FontStyle.Normal;
+            box.FontSize = ta.FontSize;
+            box.MinWidth = Math.Max(40, ta.FontSize * 2);
+            box.Padding = new Thickness(ta.Callout ? ta.Padding : 0);
+            box.Background = new SolidColorBrush(ta.Callout ? color : Color.FromArgb(0x55, 0, 0, 0));
+            box.Foreground = ta.Callout ? (darkText ? Brushes.Black : Brushes.White) : new SolidColorBrush(color);
+            box.CaretBrush = darkText ? Brushes.Black : Brushes.White;
+            PlaceInlineBox(box);
+        }
+
+        private void FocusInlineBox() => Dispatcher.UIThread.Post(() =>
+        {
+            if (!_inlineHold) _inlineBox?.Focus();
+        }, DispatcherPriority.Input);
+
+        /// <summary>A menu or dialog of the toolbar is about to take the focus; the text stays open behind it.</summary>
+        private void HoldInlineEditor() => _inlineHold = _inlineBox != null;
+
+        private void ReleaseInlineEditor()
+        {
+            if (!_inlineHold) return;
+            if (!IsActive)
+            {
+                // A dialog reports its end before this window has the focus back; the focus changes on the way must not end the edit.
+                void Back(object? sender, EventArgs e)
+                {
+                    Activated -= Back;
+                    ReleaseInlineEditor();
+                }
+                Activated += Back;
+                return;
+            }
+            Dispatcher.UIThread.Post(() =>
+            {
+                _inlineBox?.Focus();
+                _inlineHold = false;
+            }, DispatcherPriority.Background);
+        }
+
+        /// <summary>Copies what the toolbar can change. Returns false when both already look the same.</summary>
+        private static bool CopyTextStyle(TextAnnotation from, TextAnnotation to)
+        {
+            if (from.ColorHex == to.ColorHex && from.FontSize == to.FontSize && from.FontFamilyName == to.FontFamilyName && from.Bold == to.Bold
+                && from.Italic == to.Italic && from.Opacity == to.Opacity && from.Thickness == to.Thickness) return false;
+            to.ColorHex = from.ColorHex;
+            to.FontSize = from.FontSize;
+            to.FontFamilyName = from.FontFamilyName;
+            to.Bold = from.Bold;
+            to.Italic = from.Italic;
+            to.Opacity = from.Opacity;
+            to.Thickness = from.Thickness;
+            return true;
         }
 
         /// <summary>Positions the in-place editor so its text overlaps the text of the layer.</summary>
@@ -668,9 +713,27 @@ namespace ShotMark.Editor
                 var req = _inlineRequest;
                 _inlineBox = null;
                 _inlineRequest = null;
+                _inlineHold = false;
                 string? text = commit ? (box.Text ?? "").TrimEnd() : null;
                 EditLayer.Children.Remove(box);
-                Surface.EndEditText(req.Annotation, text, req.IsNew);
+                if (commit && !req.IsNew && box.Tag is TextAnnotation styled)
+                {
+                    // New style and new text are one step to undo.
+                    var before = TakeSnapshot();
+                    if (CopyTextStyle(styled, req.Annotation))
+                    {
+                        _history.Push(before);
+                        _undoStepTaken = true;
+                    }
+                }
+                try { Surface.EndEditText(req.Annotation, text, req.IsNew); }
+                finally
+                {
+                    if (_undoStepTaken) OnDocumentChanged();
+                    _undoStepTaken = false;
+                }
+                if (Surface.Selected is Annotation sel) ShowInToolbar(sel);
+                else ShowDefaultsInToolbar();
                 Surface.Focus();
                 SetStatus("");
             }
@@ -682,7 +745,7 @@ namespace ShotMark.Editor
 
         private void Fill_Changed(object? sender, RoutedEventArgs e)
         {
-            if (Surface == null) return;
+            if (Surface == null || _suppressPropertyEdit) return;
             bool on = FillToggle.IsChecked == true;
             Surface.CurrentFilled = on;
             EditSelected(a =>
@@ -696,8 +759,9 @@ namespace ShotMark.Editor
         {
             if (OpacityText == null || Surface == null) return;
             OpacityText.Text = $"{(int)e.NewValue}%";
+            if (_suppressPropertyEdit) return; // showing a layer, not choosing
             Surface.CurrentOpacity = e.NewValue / 100.0;
-            EditSelected(a => a.Opacity = e.NewValue / 100.0);
+            EditSelected(a => { if (!a.AlwaysOpaque) a.Opacity = e.NewValue / 100.0; }, orLastCreated: true);
         }
 
         // ---- capture menu, image menu, pin, print, settings --------------------------
@@ -727,12 +791,10 @@ namespace ShotMark.Editor
         private void CopyImage_Click(object? sender, RoutedEventArgs e) => CopyToClipboard();
 
         /// <summary>Writes the annotated image to a temp PNG and returns its path.</summary>
-        private string? ExportTempPng()
+        private string? ExportTempPng(Bitmap? img)
         {
-            var img = Flattened();
             if (img == null || _doc == null) return null;
-            string dir = Path.Combine(Path.GetTempPath(), "ShotMark");
-            Directory.CreateDirectory(dir);
+            string dir = TempFolder.Root;
             string name = string.Concat(_doc.DisplayName.Split(Path.GetInvalidFileNameChars()));
             string path = Path.Combine(dir, (string.IsNullOrWhiteSpace(name) ? "Captura" : name) + ".png");
             ImageUtil.SaveImage(img, path);
@@ -743,11 +805,10 @@ namespace ShotMark.Editor
         {
             try
             {
-                var path = ExportTempPng();
+                var path = ExportTempPng(FinishedImage());
                 if (path == null) return;
-                if (PlatformServices.Current.SetClipboardFiles(new[] { path }))
+                if (PutFileOnClipboard(path))
                 {
-                    _layersFallback = null;
                     SetStatus("Arquivo copiado: cole (Ctrl+V) no e-mail, chat ou numa pasta.");
                 }
                 else
@@ -781,37 +842,15 @@ namespace ShotMark.Editor
         }
 
         /// <summary>Shows the save dialog; the returned path always carries one of the offered extensions.</summary>
-        private async Task<string?> PickSavePathAsync(IReadOnlyList<FilePickerFileType> types, int selected, string fileName, string folder)
-        {
-            selected = Math.Max(0, Math.Min(types.Count - 1, selected));
-            var result = await StorageProvider.SaveFilePickerWithResultAsync(new FilePickerSaveOptions
-            {
-                FileTypeChoices = types,
-                SuggestedFileType = types[selected],
-                DefaultExtension = ExtensionOf(types[selected]),
-                SuggestedFileName = fileName,
-                SuggestedStartLocation = await StartFolderAsync(folder),
-                ShowOverwritePrompt = true,
-            });
-            string? path = result.File?.TryGetLocalPath();
-            if (string.IsNullOrEmpty(path)) return null;
-
-            // Some dialogs (GTK, portals) return the name exactly as typed, without the extension of the chosen type.
-            string ext = Path.GetExtension(path).TrimStart('.');
-            bool known = types.Any(t => t.Patterns != null && t.Patterns.Any(p => string.Equals(p.TrimStart('*', '.'), ext, StringComparison.OrdinalIgnoreCase)));
-            if (!known) path += "." + ExtensionOf(result.SelectedFileType ?? types[selected]);
-            return path;
-        }
-
-        private static string ExtensionOf(FilePickerFileType type) =>
-            (type.Patterns?.FirstOrDefault() ?? "*.png").TrimStart('*', '.');
+        private Task<string?> PickSavePathAsync(IReadOnlyList<FilePickerFileType> types, int selected, string fileName, string folder) =>
+            SaveDialog.PickPathAsync(this, types, selected, fileName, folder);
 
         private static FilePickerFileType FileType(string name, params string[] extensions) =>
             new FilePickerFileType(name) { Patterns = extensions.Select(x => "*." + x).ToArray() };
 
         private async void ExportPdf_Click(object? sender, RoutedEventArgs e)
         {
-            var img = Flattened();
+            var img = FinishedImage();
             if (img == null || _doc == null) return;
             string? file = await PickSavePathAsync(new[] { FileType("PDF (*.pdf)", "pdf") }, 0, _doc.DisplayName,
                 DefaultDocumentFolder(Environment.SpecialFolder.MyDocuments));
@@ -851,14 +890,9 @@ namespace ShotMark.Editor
             e.Handled = true;
             try
             {
-                var path = ExportTempPng();
+                var path = ExportTempPng(FinishedImage());
                 if (path == null) return;
-                var file = await StorageProvider.TryGetFileFromPathAsync(path);
-                if (file == null) return;
-                var data = new DataTransfer();
-                data.Add(DataTransferItem.CreateFile(file));
-                var effect = await DragDrop.DoDragDropAsync(e, data, DragDropEffects.Copy);
-                if (effect != DragDropEffects.None) SetStatus("Imagem arrastada.");
+                if (await FileDrag.RunAsync(e, this, path)) SetStatus("Imagem arrastada.");
             }
             catch (Exception ex)
             {
@@ -903,14 +937,9 @@ namespace ShotMark.Editor
             if (_doc == null) return;
             var doc = _doc;
             int w = doc.Image.PixelSize.Width, h = doc.Image.PixelSize.Height;
-            var answer = await TextInputDialog.ShowAsync(this, $"Redimensionar ({w} × {h} px) — novo tamanho em %", "50");
-            if (answer == null || !ReferenceEquals(doc, _doc)) return;
-            if (!double.TryParse(answer.Trim().TrimEnd('%').Replace(',', '.'), System.Globalization.NumberStyles.Float,
-                    System.Globalization.CultureInfo.InvariantCulture, out double pct) || pct < 1 || pct > 800)
-            {
-                SetStatus("Informe uma porcentagem entre 1 e 800.");
-                return;
-            }
+            var answer = await TextInputDialog.ShowLineAsync(this, $"Redimensionar ({w} × {h} px) — novo tamanho em %", "50",
+                t => TryNumber(t, "%", 1, 800, out _) ? null : "Informe uma porcentagem entre 1 e 800.");
+            if (answer == null || !ReferenceEquals(doc, _doc) || !TryNumber(answer, "%", 1, 800, out double pct)) return;
             double s = pct / 100.0;
             int nw = Math.Max(1, (int)Math.Round(w * s)), nh = Math.Max(1, (int)Math.Round(h * s));
             double sx = (double)nw / w, sy = (double)nh / h;
@@ -922,10 +951,21 @@ namespace ShotMark.Editor
         {
             if (_doc == null) return;
             var doc = _doc;
-            var answer = await TextInputDialog.ShowAsync(this, "Espessura da borda em pixels", "12");
-            if (answer == null || !ReferenceEquals(doc, _doc) || !int.TryParse(answer.Trim(), out int t) || t < 1 || t > 500) return;
+            var answer = await TextInputDialog.ShowLineAsync(this, "Espessura da borda em pixels", "12",
+                text => TryNumber(text, "px", 1, 500, out _) ? null : "Informe um número de pixels entre 1 e 500.");
+            if (answer == null || !ReferenceEquals(doc, _doc) || !TryNumber(answer, "px", 1, 500, out double pixels)) return;
+            int t = (int)Math.Round(pixels);
             var color = Surface.CurrentColor;
             Surface.TransformImage(img => ImageUtil.AddBorder(img, t, color), p => new Point(p.X + t, p.Y + t));
+        }
+
+        /// <summary>Reads a number typed with or without its unit, with a comma or a point.</summary>
+        internal static bool TryNumber(string text, string unit, double min, double max, out double value)
+        {
+            text = text.Trim();
+            if (text.EndsWith(unit, StringComparison.OrdinalIgnoreCase)) text = text[..^unit.Length].TrimEnd();
+            return double.TryParse(text.Replace(',', '.'), System.Globalization.NumberStyles.AllowDecimalPoint,
+                System.Globalization.CultureInfo.InvariantCulture, out value) && value >= min && value <= max;
         }
 
         // ---- tool rail with labels (retractable) ------------------------------------
@@ -944,7 +984,8 @@ namespace ShotMark.Editor
             ["Step"] = "Passos",
             ["Stamp"] = "Carimbos",
             ["Magnify"] = "Lupa",
-            ["Pixelate"] = "Pixelar",
+            ["Redact"] = "Tarja",
+            ["Pixelate"] = "Pixelizar",
             ["Blur"] = "Desfocar",
             ["Spotlight"] = "Holofote",
             ["Crop"] = "Recortar",
@@ -997,60 +1038,45 @@ namespace ShotMark.Editor
             }
         }
 
-        private void SetRailExpanded(bool expanded, bool animate = true)
+        private void SetRailExpanded(bool expanded)
         {
             _railExpanded = expanded;
-            double target = expanded ? RailExpandedWidth : RailCollapsedWidth;
-            foreach (var rb in ToolPanel.Children.OfType<RadioButton>())
-            {
-                rb.HorizontalContentAlignment = expanded ? HorizontalAlignment.Stretch : HorizontalAlignment.Center;
-                rb.Padding = expanded ? new Thickness(9, 0, 10, 0) : new Thickness(0);
-                if (rb.Content is DockPanel row)
-                {
-                    foreach (var child in row.Children.OfType<DockPanel>())
-                        child.IsVisible = expanded;
-                }
-                rb.Transitions = animate
-                    ? new Transitions
-                    {
-                        new DoubleTransition { Property = WidthProperty, Duration = TimeSpan.FromMilliseconds(140), Easing = new QuadraticEaseOut() },
-                    }
-                    : null;
-                rb.Width = target;
-            }
-            RailToggleIcon.Data = expanded ? Icons.CollapseLeft : Icons.Menu;
-            ToolTip.SetTip(RailToggle, expanded ? "Recolher o menu (só ícones)" : "Expandir o menu (mostrar nomes)");
+            LayoutRail();
         }
 
         private void RailToggle_Click(object? sender, RoutedEventArgs e)
         {
-            SetRailExpanded(!_railExpanded);
-            AppSettings.Current.ToolRailExpanded = _railExpanded;
-            try { AppSettings.Current.Save(); } catch (Exception) { }
+            var s = AppSettings.Current;
+            bool names = !_railShowsNames;
+            // Asking for the names where they do not fit means scrolling, and that is remembered as a choice of its own.
+            s.ToolRailAlwaysExpanded = names && RailIsShort;
+            s.ToolRailExpanded = names;
+            SetRailExpanded(names);
+            try { s.Save(); } catch (Exception) { }
         }
 
         private void BlurAll_Click(object? sender, RoutedEventArgs e)
         {
             if (_doc == null) return;
-            Surface.AddLayer(new BlurAnnotation
-            {
-                X1 = 0, Y1 = 0, X2 = _doc.Image.PixelSize.Width, Y2 = _doc.Image.PixelSize.Height,
-                Strength = Math.Max(6, Surface.CurrentThickness * 2.5),
-                Name = "Desfoque (imagem inteira)",
-            }, atBottom: true);
-            SetStatus("Imagem desfocada. A intensidade segue a Espessura; a camada pode ser ocultada ou apagada.");
+            AddWholeImageLayer(new BlurAnnotation { Name = "Desfoque (imagem inteira)" });
+            SetStatus("Imagem desfocada (só efeito visual). Ajuste agora a intensidade pela Espessura; a camada fica travada no painel Camadas.");
         }
 
         private void PixelateAll_Click(object? sender, RoutedEventArgs e)
         {
             if (_doc == null) return;
-            Surface.AddLayer(new PixelateAnnotation
-            {
-                X1 = 0, Y1 = 0, X2 = _doc.Image.PixelSize.Width, Y2 = _doc.Image.PixelSize.Height,
-                BlockSize = Math.Max(8, Surface.CurrentThickness * 3),
-                Name = "Pixelado (imagem inteira)",
-            }, atBottom: true);
-            SetStatus("Imagem pixelada. A camada pode ser ocultada ou apagada no painel Camadas.");
+            AddWholeImageLayer(new PixelateAnnotation { Name = "Pixelado (imagem inteira)", Seed = PixelateAnnotation.NewSeed() });
+            SetStatus("Imagem coberta por um mosaico neutro. Ajuste agora os blocos pela Espessura; a camada fica travada no painel Camadas.");
+        }
+
+        /// <summary>Locked, or a drag that starts on the background would move it and uncover the edges.</summary>
+        private void AddWholeImageLayer(TwoPointAnnotation layer)
+        {
+            layer.X2 = _doc!.Image.PixelSize.Width;
+            layer.Y2 = _doc.Image.PixelSize.Height;
+            layer.ApplyThickness(Surface.CurrentThickness);
+            layer.Locked = true;
+            Surface.AddLayer(layer, atBottom: true);
         }
 
         private void Shadow_Click(object? sender, RoutedEventArgs e)
@@ -1065,8 +1091,12 @@ namespace ShotMark.Editor
 
         private void PinToScreen()
         {
-            var img = Flattened();
-            if (img == null) return;
+            var img = FinishedImage();
+            if (img == null)
+            {
+                SetStatus(NoDocumentText);
+                return;
+            }
             var pin = new PinWindow(img);
             pin.Show();
             SetStatus("Imagem fixada na tela. Arraste para mover, roda do mouse para zoom, duplo clique ou Esc para fechar.");
@@ -1076,8 +1106,12 @@ namespace ShotMark.Editor
 
         private async void PrintImage()
         {
-            var img = Flattened();
-            if (img == null || _doc == null) return;
+            var img = FinishedImage();
+            if (img == null || _doc == null)
+            {
+                SetStatus(NoDocumentText);
+                return;
+            }
             var outcome = await PrintService.PrintAsync(this, img, _doc.DisplayName);
             if (outcome == PrintOutcome.Sent) SetStatus("Enviado para a impressora.");
         }
@@ -1100,8 +1134,13 @@ namespace ShotMark.Editor
                     return;
                 }
 
-                var items = Enumerable.Reverse(_doc.Annotations).Select(a => new LayerItem(a)).ToList();
-                LayersList.ItemsSource = items;
+                // Most edits (moving, resizing) do not change what the rows show; rebuilding hundreds of them is slow.
+                if (LayersList.ItemsSource is not List<LayerItem> items || items.Count != _doc.Annotations.Count
+                    || !items.Select(i => i.Model).Reverse().SequenceEqual(_doc.Annotations) || !items.All(i => i.IsCurrent(i.Model)))
+                {
+                    items = Enumerable.Reverse(_doc.Annotations).Select(a => new LayerItem(a)).ToList();
+                    LayersList.ItemsSource = items;
+                }
                 LayerCountText.Text = items.Count.ToString();
                 LayersEmptyText.IsVisible = items.Count == 0;
                 if (!ReferenceEquals(_backgroundThumbSource, _doc.Image))
@@ -1222,22 +1261,33 @@ namespace ShotMark.Editor
         private async void RenameCurrentLayer()
         {
             if (CurrentLayer is not Annotation a) return;
-            var name = await TextInputDialog.ShowAsync(this, "Renomear camada", a.DisplayName);
+            var name = await TextInputDialog.ShowLineAsync(this, "Renomear camada", a.DisplayName);
             if (name == null || _doc == null || !_doc.Annotations.Contains(a)) return;
             name = name.Trim();
             Surface.ChangeLayer(a, x => x.Name = string.IsNullOrEmpty(name) || name == x.DefaultName ? null : name);
         }
 
-        /// <summary>Applies a toolbar change to the selected annotation (consecutive slider moves = one undo step).</summary>
-        private void EditSelected(Action<Annotation> change)
+        /// <summary>
+        /// Applies a toolbar change to the selected annotations (consecutive slider moves = one undo step).
+        /// With nothing selected, <paramref name="orLastCreated"/> lets it reach the one just drawn.
+        /// </summary>
+        private void EditSelected(Action<Annotation> change, bool orLastCreated = false)
         {
-            var sel = Surface.Selected;
-            if (sel == null || _suppressPropertyEdit) return;
+            if (_suppressPropertyEdit) return;
+            if (_inlineBox is { Tag: TextAnnotation typing })
+            {
+                change(typing);
+                StyleInlineBox(_inlineBox, typing);
+                return;
+            }
+            var targets = Surface.StyleTargets(orLastCreated);
+            if (targets.Count == 0) return;
+            var sel = targets[^1];
             bool sameGesture = ReferenceEquals(sel, _lastPropertyEditTarget) && (DateTime.Now - _lastPropertyEditTime).TotalMilliseconds < 800;
             if (!sameGesture) _history.Push(TakeSnapshot());
             _lastPropertyEditTarget = sel;
             _lastPropertyEditTime = DateTime.Now;
-            foreach (var a in Surface.SelectedItems.ToList()) change(a);
+            foreach (var a in targets) change(a);
             Surface.Refresh();
             OnDocumentChanged();
         }
@@ -1290,9 +1340,14 @@ namespace ShotMark.Editor
                 FontSize = 15,
             };
             ToolTip.SetTip(custom, "Outra cor…");
+            custom.Focusable = false; // or it would take the focus from a text being typed
             custom.Click += async (_, _) =>
             {
-                var c = await ColorPickerDialog.ShowAsync(this, Surface.CurrentColor);
+                HoldInlineEditor();
+                var shown = Surface.Tool == EditorTool.Redact ? Surface.RedactColor
+                    : (_inlineBox?.Tag as Annotation ?? Surface.Selected)?.StrokeColor ?? Surface.CurrentColor;
+                var c = await ColorPickerDialog.ShowAsync(this, shown);
+                ReleaseInlineEditor();
                 if (c is Color picked) PickColor(ColorUtil.ToHex(Color.FromArgb(255, picked.R, picked.G, picked.B)));
             };
             PalettePanel.Children.Add(custom);
@@ -1301,9 +1356,11 @@ namespace ShotMark.Editor
 
         private void PickColor(string hex)
         {
-            Surface.CurrentColor = ColorUtil.Parse(hex);
+            // "Tarja" keeps a colour of its own, so it starts black whatever the other tools use.
+            if (Surface.Tool == EditorTool.Redact && !_suppressPropertyEdit) Surface.RedactColor = ColorUtil.Parse(hex);
+            else Surface.CurrentColor = ColorUtil.Parse(hex);
             HighlightSwatch(hex);
-            EditSelected(a => a.ColorHex = hex);
+            EditSelected(a => a.ColorHex = hex, orLastCreated: true);
         }
 
         private void HighlightSwatch(string hex)
@@ -1317,28 +1374,54 @@ namespace ShotMark.Editor
 
         // ---- zoom ----------------------------------------------------------------
 
-        private void SetZoom(double zoom)
+        /// <summary>Interface units per image pixel: a zoom of 100% is one image pixel per screen pixel, whatever the display scaling.</summary>
+        private double ViewScale => _zoom / (RenderScaling > 0 ? RenderScaling : 1.0);
+
+        /// <summary>Changes the zoom keeping the image point under <paramref name="anchor"/> in place (in the scroller; null = its centre).</summary>
+        private void SetZoom(double zoom, Point? anchor = null)
         {
+            var at = anchor ?? new Point(Scroller.Bounds.Width / 2, Scroller.Bounds.Height / 2);
+            Scroller.UpdateLayout(); // a step right after another must not measure the old one
+            var imagePoint = Scroller.TranslatePoint(at, Surface);
+
+            _fitting = false;
             _zoom = Math.Max(0.05, Math.Min(8.0, zoom));
-            ZoomHost.LayoutTransform = new ScaleTransform(_zoom, _zoom);
+            double scale = ViewScale;
+            ZoomHost.LayoutTransform = new ScaleTransform(scale, scale);
             ZoomText.Text = $"{Math.Round(_zoom * 100)}%";
-            Surface.Zoom = _zoom;
+            Surface.Zoom = scale;
             Surface.Refresh();
             if (_inlineBox != null)
             {
-                _inlineBox.BorderThickness = new Thickness(1.5 / _zoom);
+                _inlineBox.BorderThickness = new Thickness(1.5 / scale);
                 PlaceInlineBox(_inlineBox);
             }
-            RenderOptions.SetBitmapInterpolationMode(Surface, _zoom >= 2 ? BitmapInterpolationMode.None : BitmapInterpolationMode.HighQuality);
+            // At 100% every image pixel falls on one screen pixel: smoothing could only blur it.
+            bool exact = _zoom >= 2 || Math.Abs(_zoom - 1) < 0.0001;
+            RenderOptions.SetBitmapInterpolationMode(Surface, exact ? BitmapInterpolationMode.None : BitmapInterpolationMode.HighQuality);
+
+            if (imagePoint is not Point p) return;
+            Scroller.UpdateLayout();
+            if (Surface.TranslatePoint(p, Scroller) is Point now) Scroller.Offset += now - at;
+        }
+
+        /// <summary>One zoom step. Stops at 100% on the way: it is the only size without any resampling.</summary>
+        private void ZoomBy(double factor, Point? anchor = null)
+        {
+            double target = _zoom * factor;
+            if ((_zoom < 0.999 && target > 1) || (_zoom > 1.001 && target < 1)) target = 1;
+            SetZoom(target, anchor);
         }
 
         private void ZoomToFit()
         {
             if (_doc == null) return;
-            double availW = Math.Max(50, Scroller.Bounds.Width - 2 * ZoomHost.Margin.Left - 20);
-            double availH = Math.Max(50, Scroller.Bounds.Height - 2 * ZoomHost.Margin.Top - 20);
+            double scaling = RenderScaling > 0 ? RenderScaling : 1.0;
+            double availW = Math.Max(50, Scroller.Bounds.Width - 2 * ZoomHost.Margin.Left - 20) * scaling;
+            double availH = Math.Max(50, Scroller.Bounds.Height - 2 * ZoomHost.Margin.Top - 20) * scaling;
             double fit = Math.Min(availW / _doc.Image.PixelSize.Width, availH / _doc.Image.PixelSize.Height);
             SetZoom(Math.Min(1.0, fit));
+            _fitting = true;
         }
 
         private static bool HasCommandModifier(KeyModifiers mods) =>
@@ -1348,7 +1431,7 @@ namespace ShotMark.Editor
         {
             if (HasCommandModifier(e.KeyModifiers) && e.Delta.Y != 0)
             {
-                SetZoom(_zoom * (e.Delta.Y > 0 ? 1.15 : 1 / 1.15));
+                ZoomBy(e.Delta.Y > 0 ? 1.15 : 1 / 1.15, e.GetPosition(Scroller));
                 e.Handled = true;
             }
         }
@@ -1360,36 +1443,37 @@ namespace ShotMark.Editor
             if (sender is RadioButton rb && rb.IsChecked == true && rb.Tag is string name && Enum.TryParse(name, out EditorTool tool))
             {
                 Surface.Tool = tool;
+                HighlightSwatch(ColorUtil.ToHex(tool == EditorTool.Redact ? Surface.RedactColor : Surface.CurrentColor));
                 ToolHint.Text = ToolHints.TryGetValue(tool, out var hint) ? hint : "";
                 UpdateUi();
+                ShowHintInStatus();
             }
         }
 
         private void SelectTool(EditorTool tool)
         {
             var rb = ToolPanel.Children.OfType<RadioButton>().FirstOrDefault(r => (string?)r.Tag == tool.ToString());
-            if (rb != null) rb.IsChecked = true;
+            if (rb == null) return;
+            rb.IsChecked = true;
+            rb.BringIntoView(); // the rail scrolls on small screens
         }
 
         private void Thickness_Changed(object? sender, RangeBaseValueChangedEventArgs e)
         {
             if (ThicknessText == null || Surface == null) return; // fired during InitializeComponent
             ThicknessText.Text = ((int)e.NewValue).ToString();
+            if (_suppressPropertyEdit) return; // showing a layer, not choosing
             Surface.CurrentThickness = e.NewValue;
-            EditSelected(a =>
-            {
-                a.Thickness = e.NewValue;
-                if (a is PixelateAnnotation px) px.BlockSize = Math.Max(6, e.NewValue * 3);
-                if (a is StepAnnotation st) st.Radius = 12 + e.NewValue * 1.5;
-            });
+            EditSelected(a => a.ApplyThickness(e.NewValue), orLastCreated: true);
         }
 
         private void Font_Changed(object? sender, RangeBaseValueChangedEventArgs e)
         {
             if (FontText == null || Surface == null) return;
             FontText.Text = ((int)e.NewValue).ToString();
+            if (_suppressPropertyEdit) return; // showing a layer, not choosing
             Surface.CurrentFontSize = e.NewValue;
-            if (Surface.Selected is TextAnnotation)
+            if (Surface.Selected is TextAnnotation || _inlineBox != null)
                 EditSelected(a => { if (a is TextAnnotation ta) ta.FontSize = e.NewValue; });
         }
 
@@ -1417,7 +1501,13 @@ namespace ShotMark.Editor
 
         private void Save_Click(object? sender, RoutedEventArgs e)
         {
-            if (_doc == null) return;
+            if (_doc == null)
+            {
+                SetStatus(NoDocumentText);
+                return;
+            }
+            Surface.ApplyPendingCrop();
+            FlushClipboard();
             _dirty = true;
             SaveCurrent(showStatus: true);
         }
@@ -1426,30 +1516,18 @@ namespace ShotMark.Editor
 
         private async void Export()
         {
-            var img = Flattened();
-            if (img == null || _doc == null) return;
-            var types = new[]
+            var img = FinishedImage();
+            if (img == null || _doc == null)
             {
-                FileType("PNG (*.png)", "png"),
-                FileType("JPEG (*.jpg)", "jpg"),
-                FileType("Bitmap (*.bmp)", "bmp"),
-                FileType("GIF (*.gif)", "gif"),
-                FileType("TIFF (*.tif)", "tif"),
-                FileType("PDF (*.pdf)", "pdf"),
-            };
-            int selected = AppSettings.Current.ExportFormat == "jpg" ? 1 : AppSettings.Current.ExportFormat == "bmp" ? 2 : 0;
-            string? file = await PickSavePathAsync(types, selected, _doc.DisplayName, DefaultDocumentFolder(Environment.SpecialFolder.MyPictures));
+                SetStatus(NoDocumentText);
+                return;
+            }
+            string? file = await SaveDialog.PickImagePathAsync(this, _doc.DisplayName);
             if (file == null) return;
             try
             {
                 SetStatus("Exportando…");
-                await Task.Run(() =>
-                {
-                    if (string.Equals(Path.GetExtension(file), ".pdf", StringComparison.OrdinalIgnoreCase))
-                        PdfWriter.WriteImage(img, file);
-                    else
-                        ImageUtil.SaveImage(img, file);
-                });
+                await Task.Run(() => SaveDialog.WriteImage(img, file));
                 SetStatus($"Exportado para {file}");
             }
             catch (Exception ex)
@@ -1474,7 +1552,8 @@ namespace ShotMark.Editor
             Cursor = new Cursor(StandardCursorType.Wait);
             try
             {
-                var image = doc.Image;
+                var read = (Image: doc.Image, Covers: Redaction.Key(doc.Annotations));
+                var image = Redaction.VisibleImage(doc.Image, doc.Annotations); // never what the user has hidden
                 string text = await Task.Run(() => PlatformServices.Current.RecognizeTextAsync(image));
                 Cursor = Cursor.Default;
                 if (string.IsNullOrWhiteSpace(text))
@@ -1483,7 +1562,10 @@ namespace ShotMark.Editor
                     return;
                 }
                 await TextClipboard.SetAsync(this, text);
-                if (doc.FilePath != null) LibraryIndex.Set(doc.FilePath, text);
+                // Only for the capture as it was saved. Otherwise the next save has it read again: what is hidden then
+                // must not stay in the index.
+                if (doc.FilePath != null && doc.IndexedFrom is { } saved && ReferenceEquals(saved.Image, read.Image) && saved.Covers == read.Covers)
+                    LibraryIndex.Set(doc.FilePath, text);
                 SetStatus("Texto reconhecido copiado para a área de transferência.");
                 await TextInputDialog.ShowAsync(this, "Texto reconhecido", text, readOnly: true);
             }
@@ -1498,15 +1580,25 @@ namespace ShotMark.Editor
             }
         }
 
-        private void ZoomIn_Click(object? sender, RoutedEventArgs e) => SetZoom(_zoom * 1.25);
-        private void ZoomOut_Click(object? sender, RoutedEventArgs e) => SetZoom(_zoom / 1.25);
+        private void ZoomIn_Click(object? sender, RoutedEventArgs e) => ZoomBy(1.25);
+        private void ZoomOut_Click(object? sender, RoutedEventArgs e) => ZoomBy(1 / 1.25);
         private void ZoomFit_Click(object? sender, RoutedEventArgs e) => ZoomToFit();
         private void Zoom100_Click(object? sender, RoutedEventArgs e) => SetZoom(1.0);
 
         // ---- library -------------------------------------------------------------
 
-        /// <summary>The last library reload (thumbnails are read on a worker thread).</summary>
+        /// <summary>The last library reload (the folder is listed on a worker thread).</summary>
         internal Task LibraryRefresh { get; private set; } = Task.CompletedTask;
+
+        /// <summary>Every capture of the folder, last changed first.</summary>
+        private List<LibraryItem> _libraryAll = new List<LibraryItem>();
+        /// <summary>The ones the search lets through, as shown.</summary>
+        private readonly AvaloniaList<LibraryItem> _libraryShown = new AvaloniaList<LibraryItem>();
+        private int _libraryGeneration;
+        private int _searchGeneration;
+        private bool _selectOpenInLibrary;
+
+        internal IReadOnlyList<LibraryItem> LibraryShown => _libraryShown;
 
         private void RefreshLibrary() => LibraryRefresh = RefreshLibraryAsync();
 
@@ -1515,58 +1607,186 @@ namespace ShotMark.Editor
             int generation = ++_libraryGeneration;
             try
             {
-                var known = _libraryCache;
-                var list = await Task.Run(() => ListLibrary(300, known));
-                if (generation != _libraryGeneration) return; // a newer reload is on its way
-                _libraryAll = list;
-                var cache = new Dictionary<string, LibraryItem>(StringComparer.OrdinalIgnoreCase);
-                foreach (var item in list) cache[item.Path] = item;
-                _libraryCache = cache;
-                ApplyLibraryFilter();
+                var files = await Task.Run(Library.Scan);
+                if (generation != _libraryGeneration || _closed) return; // a newer reload is on its way
+                // Known captures keep their item, and with it the picture that may be on screen.
+                var known = new Dictionary<string, LibraryItem>(_libraryAll.Count, StringComparer.Ordinal);
+                foreach (var item in _libraryAll) known[item.Path] = item;
+                var all = new List<LibraryItem>(files.Count);
+                foreach (var (path, modified) in files)
+                {
+                    if (known.TryGetValue(path, out var item)) item.Update(modified);
+                    else item = new LibraryItem(path, modified);
+                    all.Add(item);
+                }
+                _libraryAll = all;
+                // Seen on disk: a file missing later was removed by the user and must not be written again.
+                if (_firstSavePending && _doc?.FilePath is string open && File.Exists(open)) _firstSavePending = false;
+                await ApplyLibraryFilterAsync();
             }
             catch (Exception ex)
             {
+                Log.Error("Ler a biblioteca", ex);
                 SetStatus("Não foi possível ler a biblioteca: " + ex.Message);
             }
         }
 
-        /// <summary>
-        /// Same listing as <see cref="Library.List"/>, off the UI thread and decoding only the previews of files
-        /// that are new or changed (unchanged rows keep the bitmap that may be on screen).
-        /// </summary>
-        private static List<LibraryItem> ListLibrary(int max, Dictionary<string, LibraryItem> known)
-        {
-            string folder = Library.Folder;
-            if (!Directory.Exists(folder)) return new List<LibraryItem>();
-            return new DirectoryInfo(folder)
-                .EnumerateFiles("*" + DocumentStore.Extension)
-                .OrderByDescending(f => f.LastWriteTime)
-                .Take(max)
-                .Select(f => known.TryGetValue(f.FullName, out var old) && old.Modified == f.LastWriteTime && old.Thumbnail != null
-                    ? old
-                    : new LibraryItem(f.FullName, f.LastWriteTime, DocumentStore.LoadPreview(f.FullName, 160)))
-                .ToList();
-        }
-
         private LibraryItem? SelectedLibraryItem => LibraryList.SelectedItem as LibraryItem;
 
-        private void ApplyLibraryFilter()
+        /// <summary>Shows the captures that match the search. The matching runs on a worker: the texts of a big library are long.</summary>
+        internal async Task ApplyLibraryFilterAsync()
         {
-            string q = (LibrarySearch?.Text ?? "").Trim();
-            LibrarySearchHint.IsVisible = q.Length == 0;
-            var items = q.Length == 0 ? _libraryAll : _libraryAll.Where(i => i.Matches(q)).ToList();
-            LibraryList.ItemsSource = items;
-            if (_doc?.FilePath != null)
+            int generation = ++_searchGeneration;
+            string q = (LibrarySearch.Text ?? "").Trim();
+            var all = _libraryAll;
+            var items = q.Length == 0 ? all : await Task.Run(() => all.Where(i => i.Matches(q)).ToList());
+            if (generation != _searchGeneration || _closed) return; // the text or the library changed meanwhile
+
+            if (!ReferenceEquals(LibraryList.ItemsSource, _libraryShown)) LibraryList.ItemsSource = _libraryShown;
+            var chosen = LibraryList.SelectedItems?.OfType<LibraryItem>().ToList() ?? new List<LibraryItem>();
+            bool focused = LibraryList.IsKeyboardFocusWithin;
+            ReplaceItems(_libraryShown, items);
+            KeepLibrarySelection(chosen, focused);
+            if (q != _shownSearch)
             {
-                LibraryList.SelectedItem = items.FirstOrDefault(i =>
-                    string.Equals(i.Path, _doc.FilePath, StringComparison.OrdinalIgnoreCase));
+                _shownSearch = q;
+                ShowSearchFromStart();
+            }
+
+            LibraryCount.Text = q.Length == 0
+                ? (all.Count == 1 ? "1 captura" : $"{Count(all.Count)} capturas")
+                : $"{Count(items.Count)} de {Count(all.Count)}";
+            LibraryEmpty.IsVisible = items.Count == 0;
+            LibraryClearSearch.IsVisible = q.Length > 0;
+            if (items.Count == 0)
+            {
+                LibraryEmptyText.Text = q.Length == 0
+                    ? "As suas capturas aparecem aqui."
+                    : $"Nenhuma captura encontrada para \"{q}\"." +
+                      (PlatformServices.Current.OcrAvailable ? "" : " O reconhecimento de texto não está disponível neste computador: a busca olha só o nome e a data.");
+            }
+
+            if (!_selectOpenInLibrary || _doc?.FilePath == null) return;
+            if (items.Find(i => SamePath(i.Path, _doc.FilePath)) is not { } open) return; // not on disk yet, or filtered out
+            _selectOpenInLibrary = false;
+            LibraryList.SelectedItem = open;
+            LibraryList.ScrollIntoView(open);
+        }
+
+        private string _shownSearch = "";
+
+        /// <summary>Another search shows its first captures, whatever the scroll position was; without one, the chosen or open capture is back in sight.</summary>
+        private void ShowSearchFromStart()
+        {
+            if (_shownSearch.Length == 0)
+            {
+                if (SelectedLibraryItem is { } chosen)
+                {
+                    LibraryList.ScrollIntoView(chosen);
+                    return;
+                }
+                _selectOpenInLibrary = true;
+            }
+            if (LibraryList.Scroll is { } scroll) scroll.Offset = default;
+        }
+
+        /// <summary>Moving a card (a save brings it to the front) counts as removing it for the list: choose it again.</summary>
+        private void KeepLibrarySelection(List<LibraryItem> chosen, bool focused)
+        {
+            if (LibraryList.SelectedItems is not { } selected) return;
+            var missing = chosen.Where(i => !selected.Contains(i)).ToHashSet();
+            if (missing.Count > 0)
+            {
+                missing.IntersectWith(_libraryShown);
+                foreach (var item in missing) selected.Add(item);
+            }
+            if (!focused || LibraryList.IsKeyboardFocusWithin) return;
+            // Its card is gone with the focus; the keys must keep acting on the captures.
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (FocusManager?.GetFocusedElement() is { } other && !ReferenceEquals(other, this)) return;
+                (LibraryList.ContainerFromIndex(LibraryList.SelectedIndex) ?? LibraryList).Focus();
+            }, DispatcherPriority.Loaded);
+        }
+
+        /// <summary>Turns one list into the other with few changes, so selection, focus and scroll position survive a reload.</summary>
+        internal static void ReplaceItems(AvaloniaList<LibraryItem> shown, List<LibraryItem> wanted)
+        {
+            // Usual cases: nothing changed, one capture came or went, or one moved to the front after being saved.
+            var keep = new HashSet<LibraryItem>(wanted);
+            int gone = shown.Count(i => !keep.Contains(i));
+            var had = new HashSet<LibraryItem>(shown);
+            int added = wanted.Count(i => !had.Contains(i));
+            if (gone + added > 40)
+            {
+                shown.Clear();
+                shown.AddRange(wanted);
+                return;
+            }
+            for (int i = shown.Count - 1; i >= 0; i--)
+                if (!keep.Contains(shown[i])) shown.RemoveAt(i);
+            int moves = 0;
+            for (int i = 0; i < wanted.Count; i++)
+            {
+                if (i < shown.Count && ReferenceEquals(shown[i], wanted[i])) continue;
+                int at = -1;
+                if (had.Contains(wanted[i]))
+                {
+                    if (++moves > 40)
+                    {
+                        shown.Clear();
+                        shown.AddRange(wanted);
+                        return;
+                    }
+                    at = shown.IndexOf(wanted[i]);
+                }
+                if (at >= 0) shown.Move(at, i);
+                else shown.Insert(i, wanted[i]);
             }
         }
+
+        /// <summary>1.501, whatever the language of the system: so is the rest of the text.</summary>
+        private static string Count(int n) => n.ToString("#,0", new System.Globalization.NumberFormatInfo { NumberGroupSeparator = "." });
+
+        private DispatcherTimer? _searchTimer;
 
         private void LibrarySearch_TextChanged(object? sender, TextChangedEventArgs e)
         {
             if (LibraryList == null) return;
-            ApplyLibraryFilter();
+            LibrarySearchHint.IsVisible = string.IsNullOrEmpty(LibrarySearch.Text);
+            LayoutLibrary();
+            // Not at every key of a fast typist.
+            _searchTimer ??= new DispatcherTimer(TimeSpan.FromMilliseconds(150), DispatcherPriority.Background, async (_, _) =>
+            {
+                _searchTimer!.Stop();
+                try { await ApplyLibraryFilterAsync(); }
+                catch (Exception ex) { Log.Error("Buscar na biblioteca", ex); }
+            });
+            _searchTimer.Stop();
+            _searchTimer.Start();
+        }
+
+        private void LibrarySearch_KeyDown(object? sender, KeyEventArgs e)
+        {
+            if (e.Key == Key.Escape)
+            {
+                if (string.IsNullOrEmpty(LibrarySearch.Text)) Surface.Focus();
+                else LibrarySearch.Text = "";
+                e.Handled = true;
+            }
+            else if (e.Key is Key.Enter or Key.Down && _libraryShown.Count > 0)
+            {
+                if (SelectedLibraryItem == null) LibraryList.SelectedIndex = 0;
+                LibraryList.ScrollIntoView(LibraryList.SelectedIndex);
+                (LibraryList.ContainerFromIndex(LibraryList.SelectedIndex) ?? LibraryList).Focus();
+                e.Handled = true;
+            }
+        }
+
+        private void LibraryClearSearch_Click(object? sender, RoutedEventArgs e)
+        {
+            LibrarySearch.Text = "";
+            LibrarySearch.Focus();
         }
 
         private void Library_DoubleClick(object? sender, TappedEventArgs e)
@@ -1603,20 +1823,28 @@ namespace ShotMark.Editor
         {
             var items = (LibraryList.SelectedItems?.OfType<LibraryItem>() ?? Enumerable.Empty<LibraryItem>()).ToList();
             if (items.Count == 0) return;
-            string what = items.Count == 1 ? $"\"{Path.GetFileName(items[0].Path)}\"" : $"{items.Count} capturas";
-            if (await MessageBox.ShowAsync(this, $"Excluir {what} permanentemente?", "ShotMark",
+            string what = items.Count == 1
+                ? $"\"{Path.GetFileName(items[0].Path)}\" (capturada em {items[0].Captured:dd/MM/yyyy HH:mm})"
+                : $"{items.Count} capturas";
+            string openNote = !items.Any(i => SamePath(i.Path, _doc?.FilePath)) ? ""
+                : items.Count == 1 ? "\n\nÉ a captura aberta no editor." : "\n\nA captura aberta no editor está entre elas.";
+            if (await MessageBox.ShowAsync(this, $"Excluir {what} permanentemente?{openNote}", "ShotMark",
                     MessageBoxButtons.YesNo, MessageBoxIcon.Question) != MessageBoxResult.Yes) return;
             int failed = 0;
+            int place = items.Min(i => _libraryShown.IndexOf(i));
             foreach (var item in items)
             {
                 try
                 {
-                    bool isOpen = _doc?.FilePath != null && string.Equals(_doc.FilePath, item.Path, StringComparison.OrdinalIgnoreCase);
+                    bool isOpen = SamePath(_doc?.FilePath, item.Path);
+                    _unsaved.RemoveAll(d => SamePath(d.FilePath, item.Path)); // or a retry would bring it back
+                    foreach (var doc in _writing.Keys.Where(d => SamePath(d.FilePath, item.Path))) doc.Deleted = true;
                     if (isOpen)
                     {
                         CloseInlineEditor(commit: false);
                         _autosave.Stop();
                         _dirty = false;
+                        _doc!.Deleted = true;
                         _doc = null;
                         _history.Clear();
                         Surface.SetDocument(null);
@@ -1634,7 +1862,15 @@ namespace ShotMark.Editor
             RefreshLibrary();
             RebuildLayers();
             UpdateUi();
-            SetStatus(failed == 0 ? $"{items.Count} captura(s) excluída(s)." : $"{failed} arquivo(s) não puderam ser excluídos.");
+            SetStatus(failed == 0 ? (items.Count == 1 ? "1 captura excluída." : $"{items.Count} capturas excluídas.")
+                : failed == 1 ? "1 arquivo não pôde ser excluído." : $"{failed} arquivos não puderam ser excluídos.");
+
+            // The next card takes over: without the focus here, the next Delete or Ctrl+A would act on the drawing.
+            await LibraryRefresh;
+            if (_closed || _libraryShown.Count == 0 || LibraryList.SelectedItem != null) return;
+            LibraryList.SelectedIndex = Math.Clamp(place, 0, _libraryShown.Count - 1);
+            LibraryList.ScrollIntoView(LibraryList.SelectedIndex);
+            if (LibraryBody.IsVisible) (LibraryList.ContainerFromIndex(LibraryList.SelectedIndex) ?? LibraryList).Focus();
         }
 
         private void OpenFolder_Click(object? sender, RoutedEventArgs e)
@@ -1659,6 +1895,25 @@ namespace ShotMark.Editor
             bool ctrl = HasCommandModifier(mods);
             bool shift = mods.HasFlag(KeyModifiers.Shift);
 
+            if (e.Key == Key.Space && mods == KeyModifiers.None && BeginSpacePan())
+            {
+                e.Handled = true;
+                return;
+            }
+
+            // With the focus on the library, these belong to the captures and not to the drawing.
+            if (e.Source is Visual source && (ReferenceEquals(source, LibraryList) || LibraryList.IsVisualAncestorOf(source))
+                && (e.Key is Key.Delete or Key.Back or Key.Left or Key.Right or Key.Up or Key.Down or Key.Home or Key.End
+                        or Key.PageUp or Key.PageDown or Key.Enter or Key.Space || (ctrl && e.Key == Key.A)))
+                return;
+
+            if (ctrl && LayerStep(e) is int layerStep and not 0)
+            {
+                Surface.MoveSelection(layerStep);
+                e.Handled = true;
+                return;
+            }
+
             if (ctrl)
             {
                 switch (e.Key)
@@ -1680,12 +1935,10 @@ namespace ShotMark.Editor
                     case Key.T: PinToScreen(); break;
                     case Key.OemComma: SettingsRequested?.Invoke(this, EventArgs.Empty); break;
                     case Key.D: Surface.DuplicateSelection(); break;
-                    case Key.OemCloseBrackets: Surface.MoveSelection(+1); break;
-                    case Key.OemOpenBrackets: Surface.MoveSelection(-1); break;
                     case Key.D0: case Key.NumPad0: ZoomToFit(); break;
                     case Key.D1: case Key.NumPad1: SetZoom(1.0); break;
-                    case Key.OemPlus: case Key.Add: SetZoom(_zoom * 1.25); break;
-                    case Key.OemMinus: case Key.Subtract: SetZoom(_zoom / 1.25); break;
+                    case Key.OemPlus: case Key.Add: ZoomBy(1.25); break;
+                    case Key.OemMinus: case Key.Subtract: ZoomBy(1 / 1.25); break;
                     default: return;
                 }
                 e.Handled = true;
@@ -1697,6 +1950,21 @@ namespace ShotMark.Editor
             if (e.Key == Key.F2 && Surface.SelectedItems.Count == 1)
             {
                 RenameCurrentLayer();
+                e.Handled = true;
+                return;
+            }
+
+            if (e.Key == Key.Escape && Surface.CancelGesture())
+            {
+                e.Handled = true;
+                return;
+            }
+
+            if (Surface.Tool == EditorTool.Crop && (e.Key == Key.Escape
+                || (e.Key == Key.Enter && Surface.PendingCrop != null && !ReferenceEquals(e.Source, CropCancelButton))))
+            {
+                if (e.Key == Key.Escape) SelectTool(EditorTool.Select);
+                else Surface.ApplyPendingCrop();
                 e.Handled = true;
                 return;
             }
@@ -1729,6 +1997,7 @@ namespace ShotMark.Editor
                 Key.T => EditorTool.Text,
                 Key.C => EditorTool.Callout,
                 Key.N => EditorTool.Step,
+                Key.O => EditorTool.Redact,
                 Key.B => EditorTool.Pixelate,
                 Key.U => EditorTool.Blur,
                 Key.S => EditorTool.Stamp,
@@ -1759,12 +2028,18 @@ namespace ShotMark.Editor
 
         private void Window_DragOver(object? sender, DragEventArgs e)
         {
-            e.DragEffects = e.DataTransfer.Contains(DataFormat.File) ? DragDropEffects.Copy : DragDropEffects.None;
+            // Our own image dropped back here would only open a flattened copy of the capture being edited.
+            e.DragEffects = !_dragging && e.DataTransfer.Contains(DataFormat.File) ? DragDropEffects.Copy : DragDropEffects.None;
         }
 
         private void Window_Drop(object? sender, DragEventArgs e)
         {
-            if (FirstDroppedFile(e) is string file)
+            if (_dragging)
+            {
+                e.DragEffects = DragDropEffects.None;
+                e.Handled = true;
+            }
+            else if (FirstDroppedFile(e) is string file)
             {
                 OpenPath(file);
                 e.Handled = true;
@@ -1774,9 +2049,14 @@ namespace ShotMark.Editor
         private void Window_Closing(object? sender, WindowClosingEventArgs e)
         {
             CloseInlineEditor(commit: true);
-            SaveCurrent(showStatus: false);
-            DocumentStore.FlushPending(); // the app may be exiting right after this
+            FlushClipboard();
+            if (!ReadyToClose(e.CloseReason)) // writes everything now: the app may be exiting right after this
+            {
+                e.Cancel = true;
+                return;
+            }
 
+            if (!_opened) return; // never shown: nothing to remember
             var s = AppSettings.Current;
             if (_normalBounds != null) s.EditorBounds = _normalBounds;
             s.EditorMaximized = WindowState == WindowState.Maximized;

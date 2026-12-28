@@ -27,6 +27,7 @@ namespace ShotMark.Platform.Linux
         public const int ClientMessage = 33;
         public const int GrabModeAsync = 1;
         public const int PropModeReplace = 0;
+        public const int PropertyDelete = 1;
         public const int ShapeBounding = 0;
         public const int ShapeInput = 2;
         public const int RevertToParent = 2;

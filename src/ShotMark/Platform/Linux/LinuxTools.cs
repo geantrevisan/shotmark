@@ -50,6 +50,9 @@ namespace ShotMark.Platform.Linux
                     RedirectStandardError = true,
                 };
                 foreach (string arg in args) psi.ArgumentList.Add(arg);
+                // Tesseract alone is faster with one thread; two at once (the user's and the indexer's) take many times
+                // longer without this, each thread spinning while it waits for the others.
+                psi.Environment["OMP_THREAD_LIMIT"] = "1";
 
                 using var process = Process.Start(psi);
                 if (process == null) return new Result(-1, Array.Empty<byte>(), "");
@@ -70,7 +73,7 @@ namespace ShotMark.Platform.Linux
                 if (!process.WaitForExit(timeoutMs))
                 {
                     try { process.Kill(entireProcessTree: true); } catch (Exception) { }
-                    return new Result(-1, Array.Empty<byte>(), "timeout");
+                    return new Result(-1, Array.Empty<byte>(), "o programa demorou demais para responder");
                 }
                 Task.WaitAll(new[] { copyOut, readErr }, 2000);
                 return new Result(process.ExitCode, output.ToArray(), readErr.IsCompletedSuccessfully ? readErr.Result : "");

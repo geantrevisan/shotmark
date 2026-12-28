@@ -13,7 +13,13 @@ namespace ShotMark
         [STAThread]
         public static int Main(string[] args)
         {
+            // The file swap of an update: no window, no display needed.
+            if (args.Length > 0 && args[0] == Services.UpdateInstaller.Argument) return Services.UpdateInstaller.Run(args);
+
             Args = args;
+#if HAS_LINUX_BACKEND
+            if (OperatingSystem.IsLinux()) ShotMark.Platform.Linux.X11Session.CreateClipboardAtoms();
+#endif
             return BuildAvaloniaApp().StartWithClassicDesktopLifetime(args, Avalonia.Controls.ShutdownMode.OnExplicitShutdown);
         }
 

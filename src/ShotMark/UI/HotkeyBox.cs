@@ -1,4 +1,5 @@
 using System;
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
@@ -7,10 +8,19 @@ using ShotMark.Core;
 
 namespace ShotMark.UI
 {
-    /// <summary>Read-only text box that records the next key combination the user presses.</summary>
+    /// <summary>
+    /// Read-only text box that records the next key combination the user presses. While it waits, ShotMark's own
+    /// global hotkeys are off: they would take the keys before the box sees them, and start a capture.
+    /// </summary>
     public sealed class HotkeyBox : TextBox
     {
         private HotkeySetting _hotkey = new HotkeySetting();
+        private WindowBase? _window;
+        private bool _recording;
+        private bool _finished;
+
+        /// <summary>The user recorded or removed a combination.</summary>
+        public event EventHandler? HotkeyChanged;
 
         public HotkeyBox()
         {
@@ -39,20 +49,90 @@ namespace ShotMark.UI
         protected override void OnGotFocus(GotFocusEventArgs e)
         {
             base.OnGotFocus(e);
-            Text = "Pressione a combinação…";
+            StartRecording();
         }
 
         protected override void OnLostFocus(RoutedEventArgs e)
         {
             base.OnLostFocus(e);
+            StopRecording();
+        }
+
+        private void StartRecording()
+        {
+            Text = "Pressione a combinação…";
+            _finished = false;
+            if (_recording) return;
+            _recording = true;
+            (Application.Current as App)?.SuspendHotkeys();
+        }
+
+        private void StopRecording()
+        {
             Text = _hotkey.ToString();
+            if (!_recording) return;
+            _recording = false;
+            (Application.Current as App)?.ResumeHotkeys();
+        }
+
+        // Another program in front, or the window closed, with the box still focused: the hotkeys must come back.
+        protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+        {
+            base.OnAttachedToVisualTree(e);
+            _window = TopLevel.GetTopLevel(this) as WindowBase;
+            if (_window == null) return;
+            _window.Deactivated += Window_Deactivated;
+            _window.Activated += Window_Activated;
+        }
+
+        protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+        {
+            base.OnDetachedFromVisualTree(e);
+            StopRecording();
+            if (_window == null) return;
+            _window.Deactivated -= Window_Deactivated;
+            _window.Activated -= Window_Activated;
+            _window = null;
+        }
+
+        private void Window_Deactivated(object? sender, EventArgs e) => StopRecording();
+
+        private void Window_Activated(object? sender, EventArgs e)
+        {
+            if (IsFocused) StartRecording();
         }
 
         private void LeaveFocus()
         {
-            TopLevel.GetTopLevel(this)?.FocusManager?.ClearFocus();
+            // The window itself takes the focus: after ClearFocus() it would give it back to this box the next
+            // time it is activated, and the box would start to record again on its own.
+            if (TopLevel.GetTopLevel(this) is { } top)
+            {
+                top.Focusable = true;
+                top.Focus();
+            }
             // Whether or not that raised LostFocus, show the value.
-            if (!IsFocused) Text = _hotkey.ToString();
+            if (!IsFocused) StopRecording();
+        }
+
+        /// <summary>
+        /// Shows the result, but keeps the focus until the keys are released: with the global hotkeys back, a key
+        /// still held (and repeating) would start a capture.
+        /// </summary>
+        private void Finish(HotkeySetting hotkey)
+        {
+            bool changed = hotkey.Modifiers != _hotkey.Modifiers || hotkey.Key != _hotkey.Key;
+            _hotkey = hotkey;
+            _finished = true;
+            Text = _hotkey.ToString();
+            if (changed) HotkeyChanged?.Invoke(this, EventArgs.Empty);
+        }
+
+        protected override void OnKeyUp(KeyEventArgs e)
+        {
+            if (OperatingSystem.IsWindows() && e.Key == Key.Snapshot) OnKeyDown(e); // reported only on release
+            if (_finished) LeaveFocus();
+            e.Handled = true;
         }
 
         protected override void OnKeyDown(KeyEventArgs e)
@@ -71,12 +151,11 @@ namespace ShotMark.UI
                 case Key.None:
                     return;
                 case Key.Escape:
-                    LeaveFocus();
+                    Finish(_hotkey);
                     return;
                 case Key.Back:
                 case Key.Delete:
-                    _hotkey = new HotkeySetting();
-                    LeaveFocus();
+                    Finish(new HotkeySetting());
                     return;
             }
 
@@ -91,8 +170,7 @@ namespace ShotMark.UI
             uint vk = KeyMap.ToVirtualKey(key);
             if (vk == 0) return; // a key with no code to store
 
-            _hotkey = new HotkeySetting(mods, vk);
-            LeaveFocus();
+            Finish(new HotkeySetting(mods, vk));
         }
 
         protected override void OnTextInput(TextInputEventArgs e)

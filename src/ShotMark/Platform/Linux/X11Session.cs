@@ -114,6 +114,33 @@ namespace ShotMark.Platform.Linux
             }
         }
 
+        /// <summary>
+        /// Avalonia only looks for these names, it does not create them. In a session where no program has used the
+        /// clipboard yet they do not exist, and its copies would silently go nowhere. Call it before Avalonia starts.
+        /// </summary>
+        public static void CreateClipboardAtoms()
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DISPLAY"))) return;
+                XInitThreads();
+                IntPtr display = XOpenDisplay(IntPtr.Zero);
+                if (display == IntPtr.Zero) return;
+                foreach (string name in new[]
+                         {
+                             "CLIPBOARD", "CLIPBOARD_MANAGER", "SAVE_TARGETS", "TARGETS", "MULTIPLE", "ATOM_PAIR", "INCR",
+                             "UTF8_STRING", "UTF16_STRING", "text/uri-list",
+                         })
+                    XInternAtom(display, name, 0);
+                XSync(display, 0);
+                // Left open on purpose: a server whose last client leaves starts over and forgets the names.
+            }
+            catch (Exception)
+            {
+                // No libX11: Avalonia will tell.
+            }
+        }
+
         public nint Atom(string name)
         {
             if (!_atoms.TryGetValue(name, out nint atom))

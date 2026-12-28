@@ -14,7 +14,7 @@
     <OutputType>WinExe</OutputType>
     <ImplicitUsings>disable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <LangVersion>latest</LangVersion>
+    <LangVersion>12.0</LangVersion> <!-- fixed: a newer SDK must not change what compiles -->
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AssemblyName>ShotMark</AssemblyName>
     <RootNamespace>ShotMark</RootNamespace>
@@ -22,7 +22,7 @@
     <Authors>Gean Fioramonte Trevisan</Authors>
     <Copyright>© 2026 Gean Fioramonte Trevisan</Copyright>
     <RepositoryUrl>https://github.com/geantrevisan/shotmark</RepositoryUrl>
-    <Version>1.2.1</Version>
+    <Version>1.3.0</Version>
     <Description>Ferramenta de captura e anotação de tela.</Description>
     <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
     <AvaloniaUseCompiledBindingsByDefault>false</AvaloniaUseCompiledBindingsByDefault>

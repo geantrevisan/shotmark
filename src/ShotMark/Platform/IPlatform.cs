@@ -30,6 +30,8 @@ namespace ShotMark.Platform
         ClickThrough = 2,
         /// <summary>The window does not show up in screenshots/recordings (where the OS supports it).</summary>
         ExcludeFromCapture = 4,
+        /// <summary>A click does not give the window the keyboard focus (X11 only; see UI.NoFocus for Windows).</summary>
+        NoFocus = 8,
     }
 
     /// <summary>Global hotkeys. Modifiers are Win32 MOD_* flags and keys are Win32 virtual-key codes (see Core.KeyMap).</summary>
@@ -43,6 +45,10 @@ namespace ShotMark.Platform
     /// <summary>Receives BGRA frames (width * height * 4 bytes, top-down) and writes a video file.</summary>
     public interface IVideoEncoder : IDisposable
     {
+        /// <summary>Completes once frames can be taken; fails, with a user-readable message, when the encoder cannot start.</summary>
+        Task Ready => Task.CompletedTask;
+        /// <summary>The size of the video when it had to be made smaller than the frames.</summary>
+        PixelSize? ReducedTo => null;
         void AddFrame(byte[] bgra, TimeSpan timestamp);
         /// <summary>Finishes the file. After this the encoder is done.</summary>
         void Finish();
@@ -68,11 +74,24 @@ namespace ShotMark.Platform
         /// </summary>
         bool SingleOverlaySpansMonitors { get; }
 
-        /// <summary>Grabs an area of the screen as opaque BGRA (area.Width * area.Height * 4 bytes, top-down).</summary>
+        /// <summary>
+        /// Grabs an area of the screen as opaque BGRA (area.Width * area.Height * 4 bytes, top-down).
+        /// Throws <see cref="ScreenCaptureException"/> when there is no picture (never a black one instead), and
+        /// <see cref="OperationCanceledException"/> when the user refused it in a dialog of the system.
+        /// </summary>
         byte[] CaptureScreen(PixelRect area, bool includeCursor);
 
         /// <summary>Null when capturing works; otherwise what the user must do (e.g. grant Screen Recording on macOS).</summary>
         string? CaptureProblem { get; }
+
+        /// <summary>Null when the screen can be recorded; otherwise why it cannot, in words for the user.</summary>
+        string? RecordingProblem => null;
+
+        /// <summary>Null when scrolling capture works; otherwise why it does not, in words for the user.</summary>
+        string? ScrollCaptureProblem => null;
+
+        /// <summary>Frames per second worth asking for (lower where every frame runs an external program).</summary>
+        int MaxRecordingFps => 60;
 
         // ---- windows ----
         /// <summary>Visible top-level windows, top of the z-order first, relative to <paramref name="virtualScreen"/>. Monitors are added by the caller.</summary>
@@ -95,6 +114,9 @@ namespace ShotMark.Platform
         /// <summary>Scrolls the wheel at the cursor; positive = content moves up (scroll down).</summary>
         void ScrollWheel(int notchesDown);
 
+        /// <summary>False where no program can register global hotkeys (Wayland): there the user creates a shortcut in the system settings.</summary>
+        bool SupportsGlobalHotkeys => true;
+
         IHotkeyBackend CreateHotkeys();
         /// <summary>
         /// Takes over the Print Screen key system-wide (plain / Alt / Shift). Returns null when the platform
@@ -112,6 +134,13 @@ namespace ShotMark.Platform
 
         bool IsStartupRegistered();
         void ApplyStartup(bool enabled);
+        /// <summary>The user disabled the startup entry in the system itself (Task Manager on Windows): it is registered but does not run.</summary>
+        bool StartupBlocked => false;
+        /// <summary>Undoes that; only for when the user turns the option on in ShotMark.</summary>
+        void UnblockStartup() { }
+
+        /// <summary>What the user should know about the Print Screen key on this computer (shown in Configurações), or null.</summary>
+        string? PrintScreenNote => null;
 
         bool SetClipboardImage(Bitmap image);
         /// <summary>
@@ -120,11 +149,19 @@ namespace ShotMark.Platform
         /// </summary>
         Func<bool> PrepareClipboardImage(Bitmap image);
         Bitmap? GetClipboardImage();
+        /// <summary>
+        /// A number that changes whenever any program puts something on the clipboard (0 = unknown here).
+        /// Comparing it with the value read after our own copy tells whether that copy is still there.
+        /// On X11 it may also change by itself while another program owns the clipboard.
+        /// </summary>
+        long ClipboardToken { get; }
         /// <summary>Puts files on the clipboard so they can be pasted in a file manager / chat.</summary>
         bool SetClipboardFiles(IReadOnlyList<string> paths);
 
         // ---- native window tweaks (call after the window is opened) ----
         void ApplyTraits(Window window, WindowTraits traits);
+        /// <summary>False when <see cref="WindowTraits.ExcludeFromCapture"/> has no effect: such windows must stay out of the captured area.</summary>
+        bool CanExcludeFromCapture => true;
         /// <summary>Moves/resizes a window in physical pixels, keeping it topmost when asked.</summary>
         void SetPixelBounds(Window window, PixelRect bounds, bool topmost, bool activate);
         /// <summary>Brings a window to the front even when another app is active.</summary>

@@ -295,6 +295,37 @@ namespace ShotMark.Platform.Linux
             }
         }
 
+        /// <summary>
+        /// Tells the window manager never to focus the window: no input hint, and no offer to take the focus
+        /// by itself (either one is enough for a click to give it the keyboard).
+        /// </summary>
+        public void RefuseFocus(nint window)
+        {
+            const int inputHint = 1;
+            lock (Gate)
+            {
+                X11Errors.Install();
+                nint hintsAtom = Atom("WM_HINTS");
+                var hints = new nint[9]; // flags, input, then icon, state and group
+                nint[] current = GetLongs(window, "WM_HINTS");
+                Array.Copy(current, hints, Math.Min(current.Length, hints.Length));
+                hints[0] |= inputHint;
+                hints[1] = 0;
+                fixed (nint* p = hints)
+                    XChangeProperty(Display, window, hintsAtom, hintsAtom, 32, PropModeReplace, (byte*)p, hints.Length);
+
+                nint takeFocus = Atom("WM_TAKE_FOCUS");
+                var protocols = new List<nint>(GetLongs(window, "WM_PROTOCOLS"));
+                if (protocols.Remove(takeFocus))
+                {
+                    nint[] data = protocols.ToArray();
+                    fixed (nint* p = data)
+                        XChangeProperty(Display, window, Atom("WM_PROTOCOLS"), 4 /* XA_ATOM */, 32, PropModeReplace, (byte*)p, data.Length);
+                }
+                XFlush(Display);
+            }
+        }
+
         /// <summary>Asks GTK-style window managers (GNOME, Xfce, Cinnamon...) for the dark title bar.</summary>
         public void SetDarkVariant(nint window)
         {

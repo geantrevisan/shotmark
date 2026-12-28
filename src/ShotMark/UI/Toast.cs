@@ -1,9 +1,12 @@
 using System;
+using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using ShotMark.Core;
@@ -12,10 +15,13 @@ using ShotMark.Services;
 
 namespace ShotMark.UI
 {
+    /// <summary>What the card shown after a capture offers. <see cref="WriteFile"/> runs on a worker thread.</summary>
+    public sealed record CaptureCard(Bitmap Image, string Title, string Text, Action Edit, Action Save, Action Pin, Action CopyText, Func<string> WriteFile);
+
     /// <summary>
     /// The application's notification: a small dark card in the corner of the primary monitor
     /// (bottom-right; top-right on macOS) that goes away by itself. It never takes the focus, is
-    /// left out of captures, and a new one replaces the one on screen.
+    /// left out of captures, stays while the mouse is over it, and a new one replaces the one on screen.
     /// </summary>
     public static class Toast
     {
@@ -23,11 +29,18 @@ namespace ShotMark.UI
 
         /// <param name="warning">Stays longer and is marked in orange.</param>
         /// <param name="onClick">Runs once when the user clicks the notification (not its × button).</param>
-        public static void Show(string text, bool warning = false, Action? onClick = null, string title = "ShotMark")
+        public static void Show(string text, bool warning = false, Action? onClick = null, string title = "ShotMark") =>
+            Show(() => new ToastWindow(title, text ?? "", warning, onClick, null));
+
+        /// <summary>The notification of a new capture: its picture, to drag into another program, and what to do with it.</summary>
+        public static void ShowCapture(CaptureCard card) =>
+            Show(() => new ToastWindow(card.Title, card.Text, false, card.Edit, card));
+
+        private static void Show(Func<ToastWindow> create)
         {
             if (!Dispatcher.UIThread.CheckAccess())
             {
-                Dispatcher.UIThread.Post(() => Show(text, warning, onClick, title));
+                Dispatcher.UIThread.Post(() => Show(create));
                 return;
             }
             try
@@ -36,7 +49,7 @@ namespace ShotMark.UI
                 _current = null;
                 previous?.Dismiss(fade: false);
 
-                var toast = new ToastWindow(title, text ?? "", warning, onClick);
+                var toast = create();
                 toast.Closed += (_, _) =>
                 {
                     if (ReferenceEquals(_current, toast)) _current = null;
@@ -67,8 +80,9 @@ namespace ShotMark.UI
             private Action? _onClick;
             private double _fadeStep;
             private bool _closing;
+            private bool _dragging;
 
-            public ToastWindow(string title, string text, bool warning, Action? onClick)
+            public ToastWindow(string title, string text, bool warning, Action? onClick, CaptureCard? capture)
             {
                 _onClick = onClick;
                 // Empty title: the platform backends recognise our own helper windows by it and leave them out of the snap regions.
@@ -87,7 +101,7 @@ namespace ShotMark.UI
                 FontSize = 13;
                 Opacity = 0;
 
-                var icon = new Image
+                Control icon = capture != null ? Thumbnail(capture) : new Image
                 {
                     Source = AppIcon.Bitmap(64),
                     Width = 28,
@@ -113,7 +127,7 @@ namespace ShotMark.UI
                     MaxLines = 6,
                     TextTrimming = TextTrimming.CharacterEllipsis,
                 };
-                var texts = new StackPanel { Width = 250 };
+                var texts = new StackPanel { Width = capture != null ? 172 : 250 };
                 texts.Children.Add(titleText);
                 texts.Children.Add(bodyText);
 
@@ -136,6 +150,20 @@ namespace ShotMark.UI
                 row.Children.Add(texts);
                 row.Children.Add(close);
 
+                Control body = row;
+                if (capture != null)
+                {
+                    var buttons = new UniformGrid { Rows = 1, Margin = new Thickness(-4, 10, -2, -3) };
+                    buttons.Children.Add(CardButton("Editar", Icons.Pen, "Abrir no editor", capture.Edit));
+                    buttons.Children.Add(CardButton("Salvar", Icons.Save, "Salvar em um arquivo", capture.Save));
+                    buttons.Children.Add(CardButton("Fixar", Icons.Pin, "Fixar na tela, por cima das outras janelas", capture.Pin));
+                    buttons.Children.Add(CardButton("Texto", Icons.Ocr, "Reconhecer e copiar o texto da imagem", capture.CopyText));
+                    var stack = new StackPanel();
+                    stack.Children.Add(row);
+                    stack.Children.Add(buttons);
+                    body = stack;
+                }
+
                 var card = new Border
                 {
                     Background = new SolidColorBrush(Color.FromArgb(0xF7, 0x1F, 0x21, 0x25)),
@@ -143,7 +171,7 @@ namespace ShotMark.UI
                     BorderThickness = warning ? new Thickness(3, 1, 1, 1) : new Thickness(1),
                     CornerRadius = new CornerRadius(10),
                     Padding = new Thickness(14, 12, 12, 13),
-                    Child = row,
+                    Child = body,
                     Cursor = onClick != null ? new Cursor(StandardCursorType.Hand) : null,
                 };
                 Content = card;
@@ -152,19 +180,18 @@ namespace ShotMark.UI
                 {
                     if (e.InitialPressMouseButton != MouseButton.Left) return;
                     if (e.Source is Visual v && (v is Button || v.FindAncestorOfType<Button>() != null)) return;
-                    var action = _onClick;
-                    _onClick = null;
-                    Dismiss(fade: false);
-                    if (action == null) return;
-                    try { action(); }
-                    catch (Exception ex) { Log.Error("Notificação (clique)", ex); }
+                    if (_dragging) return;
+                    Run(_onClick);
                 };
 
-                _life = new DispatcherTimer { Interval = TimeSpan.FromSeconds(warning ? 8 : 4) };
+                _life = new DispatcherTimer { Interval = TimeSpan.FromSeconds(warning ? 8 : capture != null ? 7 : 4) };
                 _life.Tick += (_, _) => Dismiss(fade: true);
+                PointerEntered += (_, _) => Hold();
+                PointerExited += (_, _) => Release();
                 _fade = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
                 _fade.Tick += (_, _) => FadeTick();
 
+                this.NeverTakeFocus();
                 Place(estimate: true);
                 Opened += (_, _) =>
                 {
@@ -185,6 +212,111 @@ namespace ShotMark.UI
             }
 
             private static readonly Geometry CloseGlyph = StreamGeometry.Parse("M6,6 L18,18 M18,6 L6,18");
+
+            /// <summary>Closes the notification and then does what was asked, once.</summary>
+            private void Run(Action? action)
+            {
+                _onClick = null;
+                Dismiss(fade: false);
+                if (action == null) return;
+                // After this event has ended: the action may open windows, and the mouse still belongs to this one.
+                Dispatcher.UIThread.Post(() =>
+                {
+                    try { action(); }
+                    catch (Exception ex) { Log.Error("Notificação (clique)", ex); }
+                });
+            }
+
+            private Button CardButton(string label, Geometry icon, string tip, Action action)
+            {
+                var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+                content.Children.Add(new Icon { Data = icon, Size = 14 });
+                content.Children.Add(new TextBlock { Text = label, FontSize = 12, VerticalAlignment = VerticalAlignment.Center });
+                var button = new Button { Content = content, Padding = new Thickness(4, 6), Margin = new Thickness(2, 0), Focusable = false };
+                ToolTip.SetTip(button, tip);
+                button.Click += (_, _) => Run(action);
+                return button;
+            }
+
+            /// <summary>The picture of the capture. A click opens it like the rest of the card; dragging takes the PNG file along.</summary>
+            private Control Thumbnail(CaptureCard capture)
+            {
+                var picture = new Border
+                {
+                    Width = 104,
+                    Height = 70,
+                    Margin = new Thickness(0, 1, 12, 0),
+                    CornerRadius = new CornerRadius(5),
+                    ClipToBounds = true,
+                    Background = new SolidColorBrush(Color.FromRgb(0x11, 0x12, 0x14)),
+                    BorderBrush = new SolidColorBrush(Color.FromRgb(0x3A, 0x3D, 0x44)),
+                    BorderThickness = new Thickness(1),
+                    VerticalAlignment = VerticalAlignment.Top,
+                    Child = new Image
+                    {
+                        Source = ImageUtil.Thumbnail(capture.Image, 320), // sharp up to 300 % scaling
+                        Stretch = Stretch.Uniform,
+                        StretchDirection = StretchDirection.DownOnly,
+                    },
+                };
+                ToolTip.SetTip(picture, "Arraste para outro programa, ou clique para editar");
+                ToolTip.SetPlacement(picture, PlacementMode.Top); // below, it would hide the buttons
+
+                Point? start = null;
+                Task<string>? file = null;
+                picture.PointerPressed += (_, e) =>
+                {
+                    if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+                    start = e.GetPosition(this);
+                    file ??= Task.Run(capture.WriteFile); // ready by the time the mouse has moved
+                };
+                picture.PointerReleased += (_, _) => start = null;
+                picture.PointerMoved += async (_, e) =>
+                {
+                    if (start is not Point from || _dragging || file == null || !file.IsCompleted) return;
+                    var p = e.GetPosition(this);
+                    if (Math.Abs(p.X - from.X) < 4 && Math.Abs(p.Y - from.Y) < 4) return;
+                    start = null;
+                    _dragging = true;
+                    ToolTip.SetIsOpen(picture, false);
+                    var cursor = picture.Cursor;
+                    picture.Cursor = new Cursor(StandardCursorType.DragCopy);
+                    bool taken = false;
+                    try
+                    {
+                        taken = await FileDrag.RunAsync(e, this, await file);
+                    }
+                    catch (Exception ex)
+                    {
+                        file = null; // e.g. disk full: the next attempt writes it again
+                        Log.Error("Arrastar captura", ex);
+                    }
+                    picture.Cursor = cursor;
+                    if (taken) Dismiss(fade: true);
+                    else if (!IsPointerOver) _life.Start();
+                    // The release of the button may still be on its way here: it is not a click.
+                    DispatcherTimer.RunOnce(() => _dragging = false, TimeSpan.FromMilliseconds(150));
+                };
+                return picture;
+            }
+
+            /// <summary>The mouse is on the notification: it stays, even if it was already fading away.</summary>
+            private void Hold()
+            {
+                if (_closing && !_fade.IsEnabled) return;
+                _closing = false;
+                _life.Stop();
+                _fadeStep = 0.12;
+                _fade.Start();
+            }
+
+            /// <summary>The mouse left: the time starts again.</summary>
+            private void Release()
+            {
+                if (_closing || _dragging) return;
+                _life.Stop();
+                _life.Start();
+            }
 
             /// <summary>Closes the notification without running its click action.</summary>
             public void Dismiss(bool fade)

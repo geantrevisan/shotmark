@@ -61,6 +61,16 @@ namespace ShotMark.Platform.Windows
             return (dib, png);
         }
 
+        /// <summary>
+        /// Text is handed over as bytes as well, not as an object of this process: it survives the end of ShotMark,
+        /// and another program's paste does not wait for our UI thread.
+        /// </summary>
+        public static bool SetText(string text)
+        {
+            byte[] utf16 = Encoding.Unicode.GetBytes(text.Replace("\0", "") + "\0");
+            return Write("Copiar texto", () => Put(NativeMethods.CF_UNICODETEXT, utf16));
+        }
+
         public static bool SetFiles(IReadOnlyList<string> paths)
         {
             if (paths.Count == 0) return false;

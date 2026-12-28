@@ -74,6 +74,7 @@ namespace ShotMark.Platform
         public void SetCursorPosition(int x, int y) { }
         public void ScrollWheel(int notchesDown) { }
 
+        public bool SupportsGlobalHotkeys => false;
         public IHotkeyBackend CreateHotkeys() => new NoHotkeys();
 
         public IDisposable? HookPrintScreen(Action<PrintScreenAction> onPress) => null;
@@ -94,6 +95,7 @@ namespace ShotMark.Platform
         public bool SetClipboardImage(Bitmap image) => false;
         public Func<bool> PrepareClipboardImage(Bitmap image) => () => false;
         public Bitmap? GetClipboardImage() => null;
+        public long ClipboardToken => 0;
         public bool SetClipboardFiles(IReadOnlyList<string> paths) => false;
 
         // ---- native window tweaks ----

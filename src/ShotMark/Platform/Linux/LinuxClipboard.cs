@@ -15,8 +15,7 @@ namespace ShotMark.Platform.Linux
     ///
     /// On X11 (and through XWayland) the selection is handled natively by <see cref="X11Selection"/>,
     /// with nothing to install. On Wayland wl-copy / wl-paste are preferred when present, because
-    /// they talk to the compositor directly. xclip is the last resort for data too large for one X
-    /// request.
+    /// they talk to the compositor directly. xclip is the last resort when the selection cannot be taken.
     /// </summary>
     internal sealed class LinuxClipboard
     {
@@ -178,6 +177,30 @@ namespace ShotMark.Platform.Linux
                 Log.Error("Ler a área de transferência", ex);
             }
             return null;
+        }
+
+        /// <summary>See <see cref="IPlatform.ClipboardToken"/>.</summary>
+        public long Token()
+        {
+            try
+            {
+                if (_wayland && LinuxTools.Which("wl-copy") != null && LinuxTools.Which("wl-paste") is string wlPaste)
+                {
+                    // Wayland has no counter and hides the owner, so the content itself is the token.
+                    var list = LinuxTools.Run(wlPaste, new[] { "--list-types" }, timeoutMs: 1500);
+                    if (!list.Ok) return 0;
+                    bool picture = Encoding.UTF8.GetString(list.Output).Contains("image/png");
+                    var data = LinuxTools.Run(wlPaste, picture ? new[] { "--no-newline", "--type", "image/png" } : new[] { "--no-newline" }, timeoutMs: 3000);
+                    if (!data.Ok) return 0;
+                    return BitConverter.ToInt64(System.Security.Cryptography.SHA256.HashData(data.Output), 0) | 2;
+                }
+                return Selection?.Token() ?? 0;
+            }
+            catch (Exception ex)
+            {
+                Log.Error("Conferir a área de transferência", ex);
+                return 0;
+            }
         }
 
         private static Bitmap? GetWithWlPaste(string wlPaste)
