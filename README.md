@@ -231,7 +231,7 @@ O script do instalador fica em `installer/ShotMark.iss` e os workflows em `.gith
 
 Uma vez por dia (e em **Configurações › Sobre › Verificar agora** ou no menu da bandeja), o ShotMark consulta a última release de `github.com/geantrevisan/shotmark`. Se a tag for mais nova que a versão em uso, ele avisa pela bandeja e mostra as notas da release.
 
-- **Instalado pelo Setup:** baixa o `ShotMark-Setup-x.y.z.exe`, roda em modo silencioso (mesma pasta e mesmo modo de instalação) que fecha o ShotMark, atualiza e o reabre. O ícone da área de trabalho e a inicialização com o Windows ficam como você deixou.
+- **Instalado pelo Setup:** baixa o `ShotMark-Setup-x.y.z.exe`, roda o instalador em modo silencioso (mesma pasta e mesmo modo de instalação); ele fecha o ShotMark, troca os arquivos e o abre de novo. O ícone da área de trabalho e a inicialização com o Windows ficam como você deixou.
 - **Versão portátil (ZIP) e Linux:** baixa o pacote, confere se a nova versão abre neste computador e troca os arquivos depois que o ShotMark fecha, reabrindo em seguida. Se algo falhar no meio (disco cheio, arquivo em uso), a versão anterior é mantida e o ShotMark avisa.
 - **macOS:** baixa o pacote da sua arquitetura e troca o `ShotMark.app` depois que o ShotMark fecha, reabrindo em seguida.
 - O download é conferido com o `SHA256SUMS.txt` da release; sem ele (ou se não bater), nada é instalado. Rascunhos e pré-releases são ignorados.

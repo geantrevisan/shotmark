@@ -1,10 +1,12 @@
 using System;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -234,7 +236,7 @@ namespace ShotMark.Services
                 // Not cancelled by the user: the connection went silent (Wi-Fi dropped, computer slept).
                 throw new TimeoutException("A conexão foi interrompida. Tente novamente.");
             }
-            catch (Exception ex) when (ex is HttpRequestException or HttpIOException)
+            catch (Exception ex) when (ex is HttpRequestException or HttpIOException or IOException { InnerException: SocketException })
             {
                 throw new IOException("Não foi possível baixar do GitHub. Verifique a conexão e tente novamente.", ex);
             }
@@ -327,30 +329,32 @@ namespace ShotMark.Services
         /// by an antivirus) nothing was installed. In the other cases returns null, and the caller must exit ShotMark
         /// so that its files can be swapped.
         /// </summary>
-        public static async Task<Process?> StartInstallAsync(UpdateInfo info, string downloadedFile)
+        /// <param name="ct">The user gave up while the new version was being prepared: nothing is changed.</param>
+        public static async Task<Process?> StartInstallAsync(UpdateInfo info, string downloadedFile, CancellationToken ct)
         {
+            ct.ThrowIfCancellationRequested();
             if (info.IsInstaller)
             {
                 // Inno Setup reuses the previous folder and install mode (per-user or all users);
                 // /SILENT shows only a progress window, and the installer reopens ShotMark at the end.
                 // /MERGETASKS: an update does not bring back the desktop icon or the start with Windows.
-                _setup = Process.Start(new ProcessStartInfo(downloadedFile,
+                _setup = Open(new ProcessStartInfo(downloadedFile,
                     "/SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /MERGETASKS=\"!startup,!desktopicon\"")
                 {
                     UseShellExecute = true,
-                }) ?? throw new InvalidOperationException("Não foi possível abrir o instalador.");
+                }, "O sistema não deixou abrir o instalador (talvez o antivírus); nada foi alterado.");
                 return _setup;
             }
 
             if (OperatingSystem.IsMacOS())
             {
-                await Task.Run(() => StartMac(downloadedFile));
+                await Task.Run(() => StartMac(downloadedFile, ct));
                 return null;
             }
 
             if (!CanWrite(AppDir))
                 throw new UnauthorizedAccessException($"Sem permissão para gravar em \"{AppDir}\". Baixe a nova versão pela página de releases.");
-            await StartSwapAsync(await Task.Run(() => Unpack(downloadedFile)), Path.GetDirectoryName(downloadedFile)!);
+            await StartSwapAsync(await Task.Run(() => Unpack(downloadedFile)), Path.GetDirectoryName(downloadedFile)!, ct);
             return null;
         }
 
@@ -380,8 +384,9 @@ namespace ShotMark.Services
         /// Starts the new version so that it swaps the files as soon as this one has closed, and waits until it is
         /// ready for that: a new version that cannot run on this computer must not cost the user the current one.
         /// </summary>
-        private static async Task StartSwapAsync(string source, string work)
+        private static async Task StartSwapAsync(string source, string work, CancellationToken ct)
         {
+            ct.ThrowIfCancellationRequested();
             string ready = Path.Combine(work, "pronto");
             File.Delete(ready);
             string exe = Path.Combine(source, UpdateInstaller.PackageExe);
@@ -390,17 +395,33 @@ namespace ShotMark.Services
             var psi = new ProcessStartInfo(exe) { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = work };
             foreach (var a in new[] { UpdateInstaller.Argument, Environment.ProcessId.ToString(), source, AppDir, ExeName, ready })
                 psi.ArgumentList.Add(a);
-            using var helper = Process.Start(psi) ?? throw new InvalidOperationException("Não foi possível iniciar a nova versão.");
+            const string didNotOpen = "A nova versão não abriu neste computador; nada foi alterado.";
+            using var helper = Open(psi, didNotOpen);
 
             for (int i = 0; i < 450; i++) // 45 s: the first start of a new program can be slow (antivirus)
             {
+                if (ct.IsCancellationRequested) break;
                 if (File.Exists(ready)) return;
                 if (helper.HasExited) break;
                 await Task.Delay(100);
             }
             try { helper.Kill(); }
-            catch (InvalidOperationException) { /* it has just ended */ }
-            throw new InvalidOperationException("A nova versão não abriu neste computador; nada foi alterado.");
+            catch (Exception ex) when (ex is InvalidOperationException or Win32Exception) { /* it has just ended */ }
+            ct.ThrowIfCancellationRequested();
+            throw new InvalidOperationException(didNotOpen);
+        }
+
+        /// <summary>Starts a program; <paramref name="problem"/> is for the user (the message of .NET is long and in English).</summary>
+        private static Process Open(ProcessStartInfo program, string problem)
+        {
+            try
+            {
+                return Process.Start(program) ?? throw new InvalidOperationException(problem);
+            }
+            catch (Win32Exception ex)
+            {
+                throw new InvalidOperationException(problem, ex);
+            }
         }
 
         /// <summary>The file name of the running program, which the user may have changed.</summary>
@@ -481,7 +502,7 @@ namespace ShotMark.Services
         }
 
         /// <summary>macOS: unpack the .zip (it holds ShotMark.app); a script swaps the running bundle after we exit and reopens it.</summary>
-        private static void StartMac(string downloadedFile)
+        private static void StartMac(string downloadedFile, CancellationToken ct)
         {
             string? bundle = MacBundlePath;
             if (bundle == null || !CanWrite(Path.GetDirectoryName(bundle)!) || !CanWrite(bundle))
@@ -510,6 +531,7 @@ namespace ShotMark.Services
             if (newBundle == null || !File.Exists(Path.Combine(newBundle, "Contents", "MacOS", "ShotMark")))
                 throw new InvalidDataException("O pacote baixado não contém o ShotMark.app.");
 
+            ct.ThrowIfCancellationRequested();
             string backup = bundle + ".antigo";
             var sb = new StringBuilder();
             sb.Append("#!/bin/sh\n");

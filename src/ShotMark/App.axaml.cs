@@ -153,8 +153,9 @@ namespace ShotMark
             else if (!Platform.SupportsGlobalHotkeys) ExplainSystemShortcuts();
 
             StartUpdateChecks();
-            if (AppSettings.LoadProblem == null) AnnounceNewVersion(); // it would take the place of the warning
-            if (HasArg(args, UpdateInstaller.FailedArgument))
+            bool updateFailed = HasArg(args, UpdateInstaller.FailedArgument);
+            if (AppSettings.LoadProblem == null && !updateFailed) AnnounceNewVersion(); // it would take the place of the warning
+            if (updateFailed)
             {
                 Notify($"A atualização não foi concluída. O ShotMark continua na versão {UpdateService.Format(UpdateService.CurrentVersion)}. " +
                        "Clique aqui para baixar a nova pela página de versões.", warning: true, onClick: () => Shell.OpenUrl(UpdateService.ReleasesPage));
@@ -677,6 +678,8 @@ namespace ShotMark
                 case PrintScreenAction.FullScreen: StartFullScreenCapture(); break;
                 default: StartRegionCapture(settle: false); break;
             }
+            // The screen grab above may have kept this thread busy for longer than the limit, with the second report waiting.
+            _lastPrintScreen = Environment.TickCount64;
         }
 
         /// <summary>Takes over Print Screen in every app (even if the system or another tool registered it).</summary>
