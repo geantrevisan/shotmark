@@ -58,6 +58,7 @@ namespace ShotMark.Services
             checks.Add(() => Check(Fail, "cabeçalho fixo grande", new Page(Article(5000, 11)) { View = 700, Notch = 100, Header = 300 }));
             checks.Add(() => Check(Fail, "cabeçalho fixo e vão branco", new Page(With(Article(6000, 12), 1500, 2900, White)) { View = 800, Notch = 100, Header = 64, Footer = 40 }));
             checks.Add(() => Check(Fail, "barra de rolagem", new Page(Article(6000, 13)) { View = 800, Notch = 100, Scrollbar = 15 }, crop: 15));
+            checks.Add(() => Check(Fail, "barra de rolagem fina", new Page(Article(6000, 13)) { View = 800, Notch = 100, Scrollbar = 15, ThumbMargin = 3 }, crop: 15));
             checks.Add(() => Check(Fail, "rolagem suave", new Page(Table(4000, 28, zebra: true)) { View = 800, Notch = 100, SmoothMs = 350 }));
             checks.Add(() => Check(Fail, "programa lento", new Page(Article(4000, 14)) { View = 800, Notch = 100, LagMs = 420 }));
             checks.Add(() => Check(Fail, "linha destacada sob o mouse", new Page(Table(4000, 28, zebra: true)) { View = 800, Notch = 100, Hover = 28 }, fromRow: 800));
@@ -132,7 +133,7 @@ namespace ShotMark.Services
         {
             private readonly uint[] _px;
             public readonly int Height;
-            public int View, Header, Footer, SmoothMs, LagMs, Hover, LazyMs, Floating, Animated, Panel, Scrollbar, Noise, FailAfter, FailOnceAt;
+            public int View, Header, Footer, SmoothMs, LagMs, Hover, LazyMs, Floating, Animated, Panel, Scrollbar, ThumbMargin, Noise, FailAfter, FailOnceAt;
             public double Notch;
             public Action<int>? OnGrab;
             private double _now, _from, _target, _startedAt = -1e9;
@@ -235,7 +236,7 @@ namespace ShotMark.Services
                 {
                     int size = Math.Max(24, View * View / Height), at = (int)((long)off * (View - size) / Math.Max(1, Height - View));
                     Fill(px, W - Scrollbar, 0, Scrollbar, View, 0xFFF1F1F1);
-                    Fill(px, W - Scrollbar, at, Scrollbar, size, 0xFFA8A8A8);
+                    Fill(px, W - Scrollbar + ThumbMargin, at, Scrollbar - 2 * ThumbMargin, size, 0xFFA8A8A8);
                 }
                 return bytes;
             }

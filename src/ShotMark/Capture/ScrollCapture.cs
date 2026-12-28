@@ -529,6 +529,22 @@ namespace ShotMark.Capture
                 }
             }
 
+            /// <summary>
+            /// The columns at the right edge that mismatched in most steps are the thumb. In most browsers it is
+            /// thinner than the bar, with the same margin at both sides.
+            /// </summary>
+            private int ScrollbarWidth()
+            {
+                bool Moves(int i) => i < _edge && _barVotes[i] * 2 >= _barSamples;
+                if (_barSamples == 0) return 0;
+                int margin = 0;
+                while (margin <= _edge / 4 && !Moves(margin)) margin++;
+                int end = margin;
+                while (Moves(end)) end++;
+                if (end == margin || margin > 0 && end - margin < 4) return 0;
+                return Math.Min(end + margin, _edge);
+            }
+
             public Bitmap Finish(int maxHeight)
             {
                 // Fixed footer goes once, at the very end.
@@ -538,13 +554,7 @@ namespace ShotMark.Capture
                     for (int y = _h - _bottom; y < _h; y++) _rows.Add(_last.AsSpan(y * stride0, stride0).ToArray());
                 }
 
-                int crop = 0;
-                // Scan from the right edge: columns that mismatch in most steps are the scrollbar.
-                for (int i = 0; i < _edge && _barSamples > 0; i++)
-                {
-                    if (_barVotes[i] * 2 >= _barSamples) crop = i + 1; else break;
-                }
-                int outW = _w - crop, height = Math.Min(_rows.Count, maxHeight), stride = outW * 4;
+                int outW = _w - ScrollbarWidth(), height = Math.Min(_rows.Count, maxHeight), stride = outW * 4;
                 var pixels = new byte[stride * height];
                 for (int y = 0; y < height; y++)
                 {

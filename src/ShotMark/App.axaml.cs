@@ -1030,7 +1030,7 @@ namespace ShotMark
         {
             if (_recorder != null || _recordingStarting)
             {
-                Notify("Já há uma gravação em andamento. Pare a atual antes de começar outra.", warning: true);
+                Notify("Já existe uma gravação em andamento. Pare-a antes de começar outra.", warning: true);
                 return;
             }
             _recordingStarting = true;
