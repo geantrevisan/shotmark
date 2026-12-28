@@ -6,6 +6,7 @@ using System.Reflection;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Collections;
+using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Media.Imaging;
 using ShotMark.Core;
@@ -228,6 +229,7 @@ namespace ShotMark.Services
             expect(w.LibraryShown.Count == total, $"Biblioteca: {w.LibraryShown.Count} de {total} capturas");
             var first = w.LibraryShown[0];
 
+            expect(ToolTip.GetPlacement(w.CaptureFullButton) == PlacementMode.Bottom, "Dicas: não podem ficar embaixo do mouse");
             w.LibrarySearch.Text = "orcamento";
             await w.ApplyLibraryFilterAsync();
             expect(w.LibraryShown.Count == 1 && w.LibraryShown[0].FileName == "Orçamento antigo", "Biblioteca: a busca não achou a captura mais antiga");

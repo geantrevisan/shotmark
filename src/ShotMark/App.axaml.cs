@@ -51,6 +51,13 @@ namespace ShotMark
         public override void Initialize()
         {
             AvaloniaXamlLoader.Load(this);
+            // Below the control, or above it when there is no room. By default they follow the pointer, and near the
+            // bottom of the screen (the card of a capture is always there) they covered it: the click went to the tooltip.
+            ToolTip.TipProperty.Changed.AddClassHandler<Control>((control, _) =>
+            {
+                ToolTip.SetPlacement(control, PlacementMode.Bottom);
+                ToolTip.SetVerticalOffset(control, 0);
+            });
         }
 
         public override void OnFrameworkInitializationCompleted()
