@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Text;
+using Avalonia;
 using ShotMark.Services;
 
 namespace ShotMark.Platform.Mac
@@ -29,7 +30,8 @@ namespace ShotMark.Platform.Mac
         private int _codecIndex;
         private long _framesWritten;
         private byte[]? _lastFrame;
-        private bool _finished, _disposed;
+        private readonly PixelSize _output;
+        private bool _finished, _completed, _disposed;
 
         public MacVideoEncoder(string path, int width, int height, int fps)
         {
@@ -40,6 +42,7 @@ namespace ShotMark.Platform.Mac
             _height = height;
             _fps = Math.Clamp(fps, 1, 120);
             _frameBytes = width * height * 4;
+            _output = VideoSize.Fit(width & ~1, height & ~1);
 
             _codecs = AvailableCodecs(_ffmpeg);
             if (_codecs.Count == 0)
@@ -47,6 +50,8 @@ namespace ShotMark.Platform.Mac
                     "O ffmpeg instalado não tem um codificador H.264 (h264_videotoolbox ou libx264). Reinstale com: brew install ffmpeg");
             Start();
         }
+
+        public PixelSize? ReducedTo => _output == new PixelSize(_width & ~1, _height & ~1) ? null : _output;
 
         public static string? FindTool() => MacTools.Find("ffmpeg");
 
@@ -112,13 +117,13 @@ namespace ShotMark.Platform.Mac
             Add("-s", _width.ToString(CultureInfo.InvariantCulture) + "x" + _height.ToString(CultureInfo.InvariantCulture));
             Add("-r", _fps.ToString(CultureInfo.InvariantCulture));
             Add("-i", "pipe:0", "-an");
-            // H.264 4:2:0 needs even dimensions.
-            Add("-vf", "crop=trunc(iw/2)*2:trunc(ih/2)*2");
+            // H.264 4:2:0 needs even dimensions, and the encoder has a largest size.
+            Add("-vf", "crop=trunc(iw/2)*2:trunc(ih/2)*2" + (ReducedTo is { } size ? $",scale={size.Width}:{size.Height}" : ""));
             Add("-c:v", codec);
             if (codec == "h264_videotoolbox")
             {
                 // VideoToolbox has no sensible default bitrate: about 0.12 bit per pixel, 2-40 Mbit/s.
-                long bitrate = Math.Clamp((long)(_width * (double)_height * _fps * 0.12), 2_000_000L, 40_000_000L);
+                long bitrate = Math.Clamp((long)(_output.Width * (double)_output.Height * _fps * 0.12), 2_000_000L, 40_000_000L);
                 Add("-b:v", bitrate.ToString(CultureInfo.InvariantCulture), "-allow_sw", "1");
             }
             else
@@ -205,6 +210,7 @@ namespace ShotMark.Platform.Mac
                 process.WaitForExit(); // flushes the stderr reader
                 if (process.ExitCode != 0)
                     throw new InvalidOperationException("O ffmpeg não conseguiu gravar o vídeo. " + ErrorText());
+                _completed = true;
             }
             finally
             {
@@ -241,9 +247,9 @@ namespace ShotMark.Platform.Mac
         {
             if (_disposed) return;
             _disposed = true;
-            if (_finished) return;
+            if (_completed) return;
 
-            // Abandoned recording: stop ffmpeg and remove the partial file.
+            // Abandoned or failed recording: stop ffmpeg and remove the partial file.
             StopProcess(kill: true);
             try
             {

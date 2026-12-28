@@ -723,6 +723,8 @@ namespace ShotMark
             public bool Settled;
             /// <summary>Another step follows (recording, scrolling): the editor stays hidden until that one ends.</summary>
             public bool Continues;
+            /// <summary>Ends a scrolling capture early; any capture hotkey does.</summary>
+            public Action? Stop;
         }
 
         /// <summary>Set while a countdown is on the screen (delayed capture or recording).</summary>
@@ -775,6 +777,11 @@ namespace ShotMark
         /// <param name="hideEditor">Started from the editor's own buttons: the user wants what is behind it.</param>
         private async Task<CaptureSession?> BeginCapture(int delaySeconds, bool hideEditor = false)
         {
+            if (_recorder != null && _recordBar == null)
+            {
+                StopRecording(); // recording without a control bar: the capture hotkeys are the way to stop it
+                return null;
+            }
             if (_countdown != null)
             {
                 // Pressing a capture key again during the countdown means "never mind".
@@ -785,6 +792,11 @@ namespace ShotMark
             bool replaced = false;
             if (_capture is CaptureSession running)
             {
+                if (running.Stop != null)
+                {
+                    running.Stop();
+                    return null;
+                }
                 // Not for a double press of the key, though.
                 if (running.Overlay == null || running.Overlay.Age < TimeSpan.FromMilliseconds(600)) return null;
                 _capture = null; // not EndCapture: an editor hidden for it stays hidden for the new one
@@ -849,7 +861,7 @@ namespace ShotMark
                 _trimTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(15) };
                 _trimTimer.Tick += (_, _) =>
                 {
-                    if (_capture != null || _recorder != null) return; // busy: next round
+                    if (_capture != null || _recorder != null || _finishing.Count > 0) return; // busy: next round
                     _trimTimer.Stop();
                     Task.Run(() =>
                     {
@@ -1034,7 +1046,8 @@ namespace ShotMark
         /// background, so the editor opens right away whatever the size of the screen.
         /// </summary>
         /// <param name="source">Where it was on the screen, when it came from one place (a pinned copy opens there).</param>
-        private async void OnCaptured(Bitmap image, bool? openEditor = null, bool forceCopy = false, PixelRect? source = null)
+        /// <param name="warning">Something the user must know about this capture.</param>
+        private async void OnCaptured(Bitmap image, bool? openEditor = null, bool forceCopy = false, PixelRect? source = null, string? warning = null)
         {
             try
             {
@@ -1046,6 +1059,7 @@ namespace ShotMark
                 if (edit) ShowEditor().OpenDocument(doc);
                 var (problem, exported) = await storing;
 
+                problem ??= warning;
                 if (problem != null)
                 {
                     NotifyNotStored(doc, problem, inEditor: edit);
@@ -1326,19 +1340,32 @@ namespace ShotMark
             var session = await BeginCapture(0);
             if (session == null) return;
             using var cts = new CancellationTokenSource();
+            session.Stop = cts.Cancel;
             FloatingBar? bar = null;
             try
             {
-                bar = new FloatingBar(area, "Capturando rolagem…", showDot: false);
-                bar.AddButton("Parar", () => cts.Cancel(), danger: true);
-                bar.Show();
-                await Task.Delay(250);
-                var shown = bar;
-                var img = await ScrollCapture.RunAsync(area, cts.Token, new Progress<string>(t => shown.Text = t));
-                bar.Close();
+                IProgress<string>? progress = null;
+                if (FloatingBar.CanShow(area))
+                {
+                    var shown = bar = new FloatingBar(area, "Capturando rolagem…", showDot: false);
+                    bar.AddButton("Parar", () => cts.Cancel(), danger: true);
+                    bar.Show();
+                    progress = new Progress<string>(t => shown.Text = t);
+                    await Task.Delay(250);
+                }
+                else
+                {
+                    // The bar would be in the image. Say how to stop, and take the notice away before starting.
+                    Toast.Show("A captura com rolagem vai começar." + (StopKeys() is string key ? $" Para parar antes do fim, use {key}." : ""));
+                    await Task.Delay(2500);
+                    if (Toast.Hide()) await Task.Delay(250);
+                }
+                var result = await ScrollCapture.RunAsync(area, cts.Token, progress);
+                session.Stop = null;
+                bar?.Close();
                 bar = null;
-                if (img != null) OnCaptured(img);
-                else Notify("Não foi possível fazer a captura com rolagem nesta área.", warning: true);
+                if (result != null) OnCaptured(result.Image, warning: result.Warning);
+                else Notify("A área é pequena demais para a captura com rolagem.", warning: true);
             }
             catch (Exception ex)
             {
@@ -1346,6 +1373,7 @@ namespace ShotMark
             }
             finally
             {
+                session.Stop = null;
                 bar?.Close();
                 EndCapture(session);
             }
@@ -1366,16 +1394,41 @@ namespace ShotMark
         }
 
         private bool _recordingStarting;
+        private Task<ScreenRecorder>? _preparing;
+
+        /// <summary>Recordings already stopped whose files are still being written.</summary>
+        private readonly List<Task> _finishing = new List<Task>();
+
+        /// <summary>Keeps the task in <see cref="_finishing"/> until it ends (UI thread).</summary>
+        private Task TrackFinishing(Task task)
+        {
+            _finishing.Add(task);
+            task.ContinueWith(_ => Dispatcher.UIThread.Post(() => _finishing.Remove(task)), TaskScheduler.Default);
+            return task;
+        }
+
+        /// <summary>The key that stops what has no control bar on the screen; null when no hotkey works (Wayland, or all taken).</summary>
+        private string? StopKeys()
+        {
+            if (_printHookActive) return "Print Screen";
+            string key = Settings.RegionHotkey.ToString();
+            return Settings.RegionHotkey.IsEmpty || _hotkeys == null || _takenHotkeys.Exists(t => t.Hotkey.ToString() == key) ? null : key;
+        }
 
         private async void StartRecording(PixelRect area, bool gif, bool minimizeEditor = true)
         {
-            if (_recorder != null || _recordingStarting) return;
+            if (_recorder != null || _recordingStarting)
+            {
+                Notify("Já existe uma gravação em andamento. Pare-a antes de começar outra.", warning: true);
+                return;
+            }
             if (Refused(Platform.RecordingProblem))
             {
                 RestoreEditor(); // hidden for the selection, which left it to this step
                 return;
             }
             _recordingStarting = true;
+            string? noVideo = null;
             try
             {
                 string folder = Path.Combine(Library.Folder, "Gravações");
@@ -1386,40 +1439,64 @@ namespace ShotMark
                 int i = 2;
                 while (File.Exists(path)) path = Path.Combine(folder, $"{baseName} ({i++}){ext}");
 
+                // The encoder starts during the countdown. If it cannot, it mostly fails at once: then don't even count.
+                var preparing = _preparing = ScreenRecorder.PrepareAsync(area, Math.Min(Settings.RecordFps, Platform.MaxRecordingFps), Settings.RecordCursor, gif, path);
+                await Task.WhenAny(preparing, Task.Delay(250));
+                if (preparing.IsFaulted) await preparing;
+
                 if (minimizeEditor && _editor?.IsVisible == true) _editor.WindowState = WindowState.Minimized;
-                if (!await CountDown(3, "Gravando em")) return;
-
-                _recorder = ScreenRecorder.Start(area, Math.Min(Settings.RecordFps, Platform.MaxRecordingFps), Settings.RecordCursor, gif, path);
-                Log.Info($"Gravação iniciada: {path} ({area.Width}x{area.Height})");
-
-                _recordFrame = new RecordingFrame(area);
-                _recordFrame.Show();
-
-                _recordBar = new FloatingBar(area, "00:00", showDot: true);
-                Button? pause = null;
-                pause = _recordBar.AddButton("Pausar", () =>
+                // Without a hotkey, a bar that shows in the recording is better than a recording that cannot be stopped.
+                bool showBar = FloatingBar.CanShow(area) || StopKeys() == null;
+                if (!showBar)
                 {
-                    if (_recorder == null) return;
-                    _recorder.TogglePause();
-                    pause!.Content = _recorder.IsPaused ? "Continuar" : "Pausar";
-                });
-                _recordBar.AddButton("Parar", StopRecording, danger: true);
-                _recordBar.AddButton("Cancelar", CancelRecording);
-                _recordBar.Show();
+                    // Where the system cannot leave windows out of the picture (Linux) and there is no room beside the area.
+                    Toast.Show("A barra de controle não aparece porque sairia na gravação. " +
+                               $"Para parar, use {StopKeys()}" + (_tray != null ? " ou o item \"Parar gravação\" no menu da bandeja." : "."), warning: true);
+                }
+                bool go = await CountDown(3, "Gravando em");
+                if (!showBar && Toast.Hide() && go) await Task.Delay(250);
+                if (!go) return;
+
+                var recorder = await preparing;
+                if (_exiting || _preparing == null) return; // leaving: already discarded
+
+                if (RecordingFrame.CanShow(area))
+                {
+                    _recordFrame = new RecordingFrame(area);
+                    _recordFrame.Show();
+                }
+                if (showBar) ShowRecordBar(area, gif);
+
+                recorder.Begin();
+                _recorder = recorder;
+                _preparing = null;
+                Log.Info($"Gravação iniciada: {path} ({area.Width}x{area.Height})");
 
                 bool blink = false;
                 _recordTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
                 _recordTimer.Tick += (_, _) =>
                 {
-                    if (_recorder == null || _recordBar == null) return;
+                    if (_recorder == null) return;
+                    if (_recorder.EndedByItself)
+                    {
+                        StopRecording();
+                        return;
+                    }
+                    if (_recordBar == null) return;
                     var t = _recorder.Elapsed;
-                    _recordBar.Text = (gif ? "GIF  " : "") + $"{(int)t.TotalMinutes:00}:{t.Seconds:00}" + (_recorder.IsPaused ? "  (pausado)" : "");
+                    _recordBar.Text = (gif ? "GIF  " : "") + $"{(int)t.TotalMinutes:00}:{t.Seconds:00}" +
+                                      (_recorder.IsPaused ? "  (pausado)" : _recorder.IsInterrupted ? "  (sem acesso à tela)" : "");
                     blink = !blink;
                     _recordBar.SetDotVisible(_recorder.IsPaused || blink);
                 };
                 _recordTimer.Start();
 
                 if (_stopRecordingItem != null) _stopRecordingItem.IsEnabled = true;
+            }
+            catch (VideoUnavailableException ex)
+            {
+                CloseRecordingUi();
+                noVideo = ex.Message;
             }
             catch (Exception ex)
             {
@@ -1429,9 +1506,39 @@ namespace ShotMark
             }
             finally
             {
+                // Given up before it started.
+                if (_preparing != null) _ = TrackFinishing(DiscardAsync(_preparing));
+                _preparing = null;
                 _recordingStarting = false;
                 RestoreEditor(); // cancelled or failed: nobody else would
             }
+
+            if (noVideo == null || _exiting) return;
+            Toast.Hide();
+            var answer = await MessageBox.ShowAsync(null, $"Não foi possível gravar em MP4.\n\n{noVideo}\n\nQuer gravar esta área em GIF animado?",
+                "ShotMark", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+            if (answer == MessageBoxResult.Yes) StartRecording(area, gif: true, minimizeEditor);
+        }
+
+        private void ShowRecordBar(PixelRect area, bool gif)
+        {
+            _recordBar = new FloatingBar(area, gif ? "GIF  00:00" : "00:00", showDot: true);
+            Button? pause = null;
+            pause = _recordBar.AddButton("Pausar", () =>
+            {
+                if (_recorder == null) return;
+                _recorder.TogglePause();
+                pause!.Content = _recorder.IsPaused ? "Continuar" : "Pausar";
+            });
+            _recordBar.AddButton("Parar", StopRecording, danger: true);
+            _recordBar.AddButton("Cancelar", CancelRecording);
+            _recordBar.Show();
+        }
+
+        private static async Task DiscardAsync(Task<ScreenRecorder> preparing)
+        {
+            try { await (await preparing.ConfigureAwait(false)).CancelAsync().ConfigureAwait(false); }
+            catch (Exception) { /* it could not start, which was already reported */ }
         }
 
         private void CloseRecordingUi()
@@ -1452,17 +1559,23 @@ namespace ShotMark
             if (rec == null) return;
             _recorder = null;
             CloseRecordingUi();
+            bool failed = rec.EndedByItself;
             try
             {
-                await rec.StopAsync();
+                await TrackFinishing(rec.StopAsync());
                 Log.Info($"Gravação concluída: {rec.OutputPath} (quadros descartados: {rec.DroppedFrames})");
-                Notify($"Gravação salva: {Path.GetFileName(rec.OutputPath)}. Clique aqui para assistir.",
-                    onClick: () => Shell.OpenPath(rec.OutputPath), optional: true);
+                string name = Path.GetFileName(rec.OutputPath);
+                Action watch = () => Shell.OpenPath(rec.OutputPath);
+                if (rec.CaptureError != null)
+                    Notify($"A gravação parou antes do fim: {rec.CaptureError.Message}\nO que foi gravado até ali está em {name}. Clique aqui para assistir.", warning: true, onClick: watch);
+                else
+                    Notify($"Gravação salva: {name}" + (rec.ReducedTo is { } size ? $" (reduzida para {size.Width} × {size.Height}, o limite do vídeo)" : "") +
+                           ". Clique aqui para assistir.", onClick: watch, optional: true);
                 _editor?.RefreshLibraryPublic();
             }
             catch (Exception ex)
             {
-                ShowError("Falha ao finalizar a gravação", ex);
+                ShowError(failed ? "A gravação foi interrompida" : "Falha ao finalizar a gravação", ex);
             }
         }
 
@@ -1472,7 +1585,7 @@ namespace ShotMark
             if (rec == null) return;
             _recorder = null;
             CloseRecordingUi();
-            try { await rec.CancelAsync(); }
+            try { await TrackFinishing(rec.CancelAsync()); }
             catch (Exception ex) { Log.Error("Cancelar gravação", ex); }
             Notify("Gravação cancelada.");
         }
@@ -1586,21 +1699,29 @@ namespace ShotMark
         private void FinishRecordingBeforeExit()
         {
             var rec = _recorder;
-            if (rec == null) return;
-            _recorder = null;
-            CloseRecordingUi();
+            if (rec != null)
+            {
+                _recorder = null;
+                CloseRecordingUi();
+                TrackFinishing(rec.StopAsync());
+            }
+            if (_preparing != null) TrackFinishing(DiscardAsync(_preparing));
+            _preparing = null;
+            // Also the one stopped a moment ago, whose file may still be missing its last part.
+            if (_finishing.Count == 0) return;
             try
             {
-                // Run on the thread pool: StopAsync must not resume on this (blocked) UI thread.
-                if (Task.Run(() => rec.StopAsync()).Wait(TimeSpan.FromSeconds(20)))
-                    Log.Info($"Gravação finalizada ao sair: {rec.OutputPath}");
+                // None of these tasks needs the (blocked) UI thread to go on.
+                if (Task.WaitAll(_finishing.ToArray(), TimeSpan.FromSeconds(20)))
+                    Log.Info("Gravação finalizada ao sair.");
                 else
-                    Log.Info($"Gravação não terminou a tempo ao sair: {rec.OutputPath}");
+                    Log.Info("A gravação não terminou a tempo ao sair.");
             }
             catch (Exception ex)
             {
                 Log.Error("Finalizar gravação ao sair", ex);
             }
+            _finishing.Clear();
         }
 
         private static async void ShowError(string title, Exception ex)
@@ -1766,7 +1887,7 @@ namespace ShotMark
 
         private async Task<bool> CanInstallUpdate()
         {
-            if (_recorder != null || _recordingStarting || _capture != null)
+            if (_recorder != null || _recordingStarting || _finishing.Count > 0 || _capture != null)
             {
                 await MessageBox.ShowAsync(_updateWindow, "Termine a gravação ou a captura em andamento antes de atualizar.",
                     "ShotMark", MessageBoxButtons.Ok, MessageBoxIcon.Information);

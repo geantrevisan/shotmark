@@ -411,6 +411,10 @@ namespace ShotMark.Services
             await StepAsync("configurações mescladas, atualização e OCR em faixas", () => TestSettingsAndUpdates(Expect, Out("update")));
             await StepAsync("captura", () => CaptureSmoke.RunAsync(baseImage, Expect));
             await StepAsync("janela do editor", () => EditorSmoke.RunAsync(baseImage, outDir, Expect));
+            Step("gravação: GIF", () => RecordingSmoke.Gif(outDir, Expect));
+            Step("gravação: janelas e tamanho", () => RecordingSmoke.Placement(Expect));
+            await StepAsync("gravação", () => Task.Run(() => RecordingSmoke.Recorder(outDir, Expect)));
+            await StepAsync("captura com rolagem", () => Task.Run(() => ScrollSmoke.RunAsync(Fail)));
 
             // ---- optional sample from the Windows version ---------------------------------
             string? sample = samplePath ?? (File.Exists(Out("sample.smk")) ? Out("sample.smk") : null);
