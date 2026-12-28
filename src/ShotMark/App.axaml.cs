@@ -1510,9 +1510,12 @@ namespace ShotMark
             }
             _editorHidden = false;
             if (_editor.WindowState == WindowState.Minimized) _editor.WindowState = WindowState.Normal;
-            _editor.Activate();
+            // A dialog of the editor (settings…) keeps it disabled: only the dialog can take the keyboard.
+            Window front = _editor;
+            while (front.OwnedWindows.LastOrDefault(w => w.IsVisible) is { } dialog) front = dialog;
+            front.Activate();
             // Bring to front even when the capture was started from another app.
-            try { Platform.ForceForeground(_editor); }
+            try { Platform.ForceForeground(front); }
             catch (Exception ex) { Log.Error("Trazer o editor para a frente", ex); }
             return _editor;
         }

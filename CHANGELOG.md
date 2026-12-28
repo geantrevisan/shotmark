@@ -43,6 +43,8 @@
 - Copiar com camadas selecionadas leva a imagem para os outros programas.
 - O que você copiou em outro programa não é mais substituído pela imagem em edição.
 - Delete, setas e Ctrl+A na biblioteca agem nas capturas, e não no desenho.
+- Com as Configurações abertas, as teclas não mexem mais no desenho.
+- As dicas dos botões não abrem mais em cima do mouse perto da borda da tela, onde impediam o clique.
 - Redimensionar a imagem não desloca mais textos e balões, e fotos de celular abrem na posição certa.
 - A barra de ferramentas cabe em telas pequenas, com as Configurações sempre visíveis.
 - O histórico de desfazer usa muito menos memória.
