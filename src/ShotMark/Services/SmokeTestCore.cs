@@ -174,6 +174,24 @@ namespace ShotMark.Services
             await DocumentStore.SaveAsync(doc, path);
             expect(File.Exists(path) && !File.Exists(copy), "Salvar depois do bloqueio: a cópia deveria sair");
 
+            // Saved in another place instead: the copy is of no use any more.
+            File.Delete(path);
+            Directory.CreateDirectory(Path.Combine(path, "x"));
+            try { await DocumentStore.SaveAsync(doc, path); }
+            catch (SavedToCopyException ex) { copy = ex.CopyPath; }
+            expect(File.Exists(copy), "Salvar com o arquivo bloqueado de novo: deveria guardar uma cópia");
+            DocumentStore.ForgetCopy(path);
+            DocumentStore.FlushPending();
+            expect(!File.Exists(copy), "Salvar em outro lugar: a cópia deveria sair");
+            // "Manter só a cópia": a later save of the file must not take those edits away.
+            try { await DocumentStore.SaveAsync(doc, path); }
+            catch (SavedToCopyException ex) { copy = ex.CopyPath; }
+            DocumentStore.KeepCopy(path);
+            Directory.Delete(path, recursive: true);
+            await DocumentStore.SaveAsync(doc, path);
+            expect(File.Exists(copy), "Manter só a cópia: a cópia saiu");
+            File.Delete(copy!);
+
             // The user worked on the copy meanwhile: the next edits go to another one.
             File.Delete(path);
             Directory.CreateDirectory(Path.Combine(path, "x"));
@@ -209,6 +227,21 @@ namespace ShotMark.Services
                 expect(!File.Exists(held), "Salvar com o arquivo sendo lido por um instante: deveria funcionar");
             }
 
+            // A capture that could not be written yet keeps its name: the next one would be replaced by its retry.
+            string pattern = AppSettings.Current.FileNamePattern;
+            AppSettings.Current.FileNamePattern = "sem hora";
+            string wanted = Library.NewPath();
+            Directory.CreateDirectory(wanted + ".tmp");
+            bool refused = false;
+            try { await DocumentStore.SaveAsync(NewDocument(), wanted); }
+            catch (Exception) { refused = true; }
+            expect(refused && Library.NewPath() != wanted, "Nome da captura: o de uma captura ainda não gravada foi dado a outra");
+            Directory.Delete(wanted + ".tmp");
+            await DocumentStore.SaveAsync(NewDocument(), wanted);
+            File.Delete(wanted);
+            expect(Library.NewPath() == wanted, "Nome da captura: continuou reservado depois de gravada");
+            AppSettings.Current.FileNamePattern = pattern;
+
             // Freed after a moment: no copy at all.
             File.Delete(path);
             Directory.CreateDirectory(Path.Combine(path, "x"));
@@ -229,7 +262,11 @@ namespace ShotMark.Services
             foreach (string name in new[] { whole, cut }) File.SetLastWriteTimeUtc(name + ".tmp", DateTime.UtcNow.AddMinutes(-10));
 
             var recovered = Library.RecoverLeftovers();
-            expect(recovered.Count == 1 && recovered[0] == whole && File.Exists(whole), "Recuperar: o arquivo completo deveria voltar à biblioteca");
+            bool back = recovered.Count == 1 && recovered[0] == whole && File.Exists(whole);
+            string found = back ? "" : $" (voltaram: {string.Join(", ", recovered)}; na pasta: " +
+                string.Join(", ", new DirectoryInfo(Library.Folder).GetFiles().Select(f => $"{f.Name} {f.Length} bytes {f.LastWriteTimeUtc:HH:mm:ss}")) +
+                $"; agora {DateTime.UtcNow:HH:mm:ss}; pendente: {DocumentStore.IsPending(whole)})";
+            expect(back, "Recuperar: o arquivo completo deveria voltar à biblioteca" + found);
             expect(Directory.GetFiles(Library.Folder, "*.tmp").Length == 0, "Recuperar: sobrou .tmp");
         }
 
@@ -243,8 +280,13 @@ namespace ShotMark.Services
 
             LibraryIndex.Set(open, "nota fiscal");
             LibraryIndex.Set(hidden, "senha secreta");
+            string cropped = Path.Combine(Library.Folder, "recortado.smk");
+            DocumentStore.Save(new CaptureDocument(doc.Image) { CreatedUtc = DateTime.UtcNow.AddMinutes(-5) }, cropped); // saved again long after
+            LibraryIndex.Set(cropped, "outra secreta");
             LibraryIndex.Version = 1;
             TextIndexer.Upgrade();
+            expect(!LibraryIndex.Has(cropped), "Índice: o texto de uma captura alterada depois deveria ser lido de novo");
+            File.Delete(cropped);
             expect(LibraryIndex.Get(open) == "nota fiscal" && !LibraryIndex.Has(hidden), "Índice: só o texto de capturas com algo oculto deveria sair");
             string json = File.ReadAllText(Path.Combine(Library.Folder, "index.json"));
             expect(!json.Contains("secreta") && LibraryIndex.Version == LibraryIndex.CurrentVersion, "Índice: o texto oculto continuou no arquivo");

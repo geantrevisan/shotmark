@@ -152,7 +152,7 @@ namespace ShotMark.Core
             string baseName = AppSettings.Current.BuildFileName(DateTime.Now);
             string path = System.IO.Path.Combine(Folder, baseName + DocumentStore.Extension);
             int i = 2;
-            while (File.Exists(path) || DocumentStore.IsPending(path))
+            while (File.Exists(path) || DocumentStore.IsClaimed(path))
             {
                 path = System.IO.Path.Combine(Folder, $"{baseName} ({i++}){DocumentStore.Extension}");
             }

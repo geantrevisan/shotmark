@@ -10,13 +10,24 @@ using ShotMark.Services;
 
 namespace ShotMark.Capture
 {
+    /// <summary>The MP4 encoder cannot run here; nothing was recorded. GIF still works.</summary>
+    public sealed class VideoUnavailableException : Exception
+    {
+        public VideoUnavailableException(string message, Exception inner) : base(message, inner) { }
+    }
+
     /// <summary>
     /// Records a screen area to MP4 (H.264 through the platform's encoder) or to an animated GIF.
     /// Frames are grabbed on a background thread.
+    ///
+    /// A frame that cannot be grabbed is not the end: Windows refuses it while the UAC prompt or the lock
+    /// screen is up. The recorder keeps trying, with the clock stopped meanwhile. When it really has to end by
+    /// itself (the encoder failed, the screen never came back), <see cref="EndedByItself"/> tells the app, which must then stop it.
     /// </summary>
     public sealed class ScreenRecorder
     {
         private const long MaxQueueBytes = 384L * 1024 * 1024;
+        private static readonly TimeSpan EncoderStartLimit = TimeSpan.FromSeconds(10);
 
         private readonly PixelRect _area;
         private readonly int _fps;
@@ -24,12 +35,17 @@ namespace ShotMark.Capture
         private readonly bool _gif;
         private readonly string _path;
         private readonly BlockingCollection<(byte[] Data, TimeSpan Time)> _queue;
-        private readonly Stopwatch _clock = new Stopwatch();
+        private readonly RecordingClock _clock = new RecordingClock();
+        private readonly object _gate = new object();
         private Thread? _captureThread;
         private IVideoEncoder? _encoder;
         private volatile bool _stop;
         private volatile bool _cancelled;
+        private volatile Exception? _captureError;
+        private volatile bool _anyFrame;
+        private TimeSpan _end;
         private Task _encodeTask = Task.CompletedTask;
+        private Task? _stopTask;
 
         private ScreenRecorder(PixelRect area, int fps, bool cursor, bool gif, string path)
         {
@@ -46,12 +62,27 @@ namespace ShotMark.Capture
 
         public string OutputPath => _path;
         public bool IsGif => _gif;
-        public bool IsPaused { get; private set; }
+        public bool IsPaused => _clock.Paused;
+        /// <summary>The screen cannot be read for now (locked, UAC prompt); the clock waits.</summary>
+        public bool IsInterrupted => _clock.Interrupted;
         public TimeSpan Elapsed => _clock.Elapsed;
         public int DroppedFrames { get; private set; }
 
-        /// <summary>Starts recording. MP4 areas are rounded down to even sizes (an H.264 requirement).</summary>
-        public static ScreenRecorder Start(PixelRect area, int fps, bool cursor, bool gif, string path)
+        /// <summary>The recording ended on its own; <see cref="StopAsync"/> finishes the file or says what went wrong.</summary>
+        public bool EndedByItself => _captureError != null || _encodeTask.IsFaulted;
+        /// <summary>Why no more frames could be grabbed. The file has everything up to that moment.</summary>
+        public Exception? CaptureError => _captureError;
+        /// <summary>How long the screen may be out of reach before the recording ends with what it has. A locked screen can take minutes.</summary>
+        internal TimeSpan GiveUpAfter { get; set; } = TimeSpan.FromMinutes(10);
+        /// <summary>The size of the video when the encoder could not take the area at its full size.</summary>
+        public PixelSize? ReducedTo { get; private set; }
+
+        /// <summary>
+        /// Gets everything ready to record. A missing or refusing encoder is reported here
+        /// (<see cref="VideoUnavailableException"/>), before anything is recorded.
+        /// MP4 areas are rounded down to even sizes (an H.264 requirement).
+        /// </summary>
+        public static async Task<ScreenRecorder> PrepareAsync(PixelRect area, int fps, bool cursor, bool gif, string path)
         {
             if (!gif)
             {
@@ -61,62 +92,154 @@ namespace ShotMark.Capture
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
 
             var rec = new ScreenRecorder(area, gif ? Math.Min(fps, 12) : fps, cursor, gif, path);
-            // A missing encoder is reported here, before anything is recorded.
-            if (!gif) rec._encoder = PlatformServices.Current.CreateVideoEncoder(path, area.Width, area.Height, rec._fps);
-            rec._encodeTask = gif ? rec.RunGifEncoderAsync() : rec.RunMp4EncoderAsync();
-            rec._clock.Start();
-            rec._captureThread = new Thread(rec.CaptureLoop) { IsBackground = true, Name = "ShotMark capture", Priority = ThreadPriority.AboveNormal };
-            rec._captureThread.Start();
-            return rec;
+            if (gif) return rec;
+
+            IVideoEncoder? encoder = null;
+            try
+            {
+                // Not on the UI thread: looking for ffmpeg or loading the system's codecs takes a moment.
+                encoder = await Task.Run(() => PlatformServices.Current.CreateVideoEncoder(path, area.Width, area.Height, rec._fps)).ConfigureAwait(false);
+                await encoder.Ready.WaitAsync(EncoderStartLimit).ConfigureAwait(false);
+                rec.ReducedTo = encoder.ReducedTo;
+                rec._encoder = encoder;
+                return rec;
+            }
+            catch (Exception ex)
+            {
+                Log.Error("Gravação: preparar o codificador", ex);
+                // It may be stuck, so don't wait for it.
+                if (encoder != null) _ = Task.Run(encoder.Dispose);
+                throw new VideoUnavailableException(ex is TimeoutException ? "O codificador de vídeo do sistema não respondeu." : ex.Message, ex);
+            }
         }
 
-        public void TogglePause()
+        /// <summary>Starts recording.</summary>
+        public void Begin()
         {
-            IsPaused = !IsPaused;
-            if (IsPaused) _clock.Stop(); else _clock.Start();
+            _encodeTask = _gif ? RunGifEncoderAsync() : RunMp4EncoderAsync();
+            _clock.Start();
+            _captureThread = new Thread(CaptureLoop) { IsBackground = true, Name = "ShotMark capture", Priority = ThreadPriority.AboveNormal };
+            _captureThread.Start();
         }
 
-        /// <summary>Stops and finishes the file.</summary>
-        public async Task StopAsync()
+        public void TogglePause() => _clock.Paused = !_clock.Paused;
+
+        /// <summary>Stops and finishes the file. Can be called more than once and waited for on any thread.</summary>
+        public Task StopAsync()
         {
+            lock (_gate) return _stopTask ??= StopCoreAsync();
+        }
+
+        private async Task StopCoreAsync()
+        {
+            _clock.Stop();
             _stop = true;
-            if (IsPaused) TogglePause();
-            await Task.Run(() => _captureThread?.Join());
-            await _encodeTask;
+            if (_captureThread == null)
+            {
+                // Prepared but never started.
+                if (_encoder != null) await Task.Run(_encoder.Dispose).ConfigureAwait(false);
+                return;
+            }
+            await Task.Run(() => _captureThread.Join()).ConfigureAwait(false);
+            await _encodeTask.ConfigureAwait(false);
+            if (!_anyFrame && !_cancelled)
+                throw new InvalidOperationException("Nenhuma imagem da tela pôde ser capturada." + (_captureError != null ? " " + _captureError.Message : ""), _captureError);
         }
 
         /// <summary>Stops and deletes the partial file.</summary>
         public async Task CancelAsync()
         {
             _cancelled = true;
-            try { await StopAsync(); } catch (Exception) { }
+            try { await StopAsync().ConfigureAwait(false); } catch (Exception) { }
             try { if (File.Exists(_path)) File.Delete(_path); } catch (Exception) { }
+        }
+
+        // ---- time -----------------------------------------------------------------------
+
+        /// <summary>The time line of the recording: stands still while paused by the user or while the screen cannot be read.</summary>
+        private sealed class RecordingClock
+        {
+            private readonly Stopwatch _watch = new Stopwatch();
+            private TimeSpan _skipped;
+            private bool _paused, _interrupted, _stopped = true;
+
+            public TimeSpan Elapsed { get { lock (_watch) return _watch.Elapsed - _skipped; } }
+            public bool Paused { get { lock (_watch) return _paused; } set { lock (_watch) { _paused = value; Update(); } } }
+            public bool Interrupted { get { lock (_watch) return _interrupted; } set { lock (_watch) { _interrupted = value; Update(); } } }
+            public void Start() { lock (_watch) { _stopped = false; Update(); } }
+            public void Stop() { lock (_watch) { _stopped = true; Update(); } }
+            /// <summary>Takes this much out of the recording.</summary>
+            public void Skip(TimeSpan time) { lock (_watch) _skipped += time; }
+
+            private void Update()
+            {
+                if (_paused || _interrupted || _stopped) _watch.Stop(); else _watch.Start();
+            }
         }
 
         // ---- capture --------------------------------------------------------------------
 
         private void CaptureLoop()
         {
+            var longGap = TimeSpan.FromSeconds(10);
             try
             {
                 var platform = PlatformServices.Current;
                 var interval = TimeSpan.FromSeconds(1.0 / _fps);
-                var next = TimeSpan.Zero;
+                TimeSpan next = TimeSpan.Zero, seen = TimeSpan.Zero;
                 int size = _area.Width * 4 * _area.Height;
+                Stopwatch? failing = null;
 
                 while (!_stop)
                 {
+                    // No step takes this long, except when the computer was suspended: leave that out.
+                    var now = _clock.Elapsed;
+                    if (now - seen > longGap)
+                    {
+                        _clock.Skip(now - seen);
+                        now = seen;
+                    }
+                    seen = now;
+
                     if (IsPaused)
                     {
+                        failing?.Restart(); // nobody tried to read the screen meanwhile
                         Thread.Sleep(25);
                         continue;
                     }
 
                     var t = _clock.Elapsed;
-                    byte[] bytes = platform.CaptureScreen(_area, _cursor);
+                    byte[] bytes;
+                    try
+                    {
+                        bytes = platform.CaptureScreen(_area, _cursor);
+                    }
+                    // The user refused it in a dialog of the system: trying again would only bring the dialog back.
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        if (failing == null)
+                        {
+                            Log.Error("Gravação: a tela não pôde ser lida; tentando de novo", ex);
+                            failing = Stopwatch.StartNew();
+                        }
+                        if (!_anyFrame && failing.Elapsed > TimeSpan.FromSeconds(5)) throw; // it never worked
+                        if (failing.Elapsed > GiveUpAfter)
+                            throw new InvalidOperationException($"A tela ficou inacessível por mais de {GiveUpAfter.TotalMinutes:0} minutos.", ex);
+                        // The last picture stays for a moment and then the clock waits: no long frozen stretch in the video.
+                        if (failing.Elapsed > TimeSpan.FromSeconds(2)) _clock.Interrupted = true;
+                        Thread.Sleep(150);
+                        continue;
+                    }
+                    // Unlike a failure, this does not go away by itself.
                     if (bytes.Length != size) throw new InvalidOperationException("A captura de tela devolveu um quadro de tamanho inesperado.");
+                    if (failing != null)
+                    {
+                        Log.Info($"Gravação: a tela voltou depois de {failing.Elapsed.TotalSeconds:0.0} s.");
+                        failing = null;
+                        _clock.Interrupted = false;
+                    }
 
-                    if (!_queue.TryAdd((bytes, t))) DroppedFrames++;
+                    if (_queue.TryAdd((bytes, t))) _anyFrame = true; else DroppedFrames++;
 
                     next += interval;
                     var wait = next - _clock.Elapsed;
@@ -127,89 +250,100 @@ namespace ShotMark.Capture
             catch (Exception ex)
             {
                 Log.Error("Gravação: captura de quadros", ex);
+                _captureError = ex;
+                _clock.Stop();
             }
             finally
             {
+                _end = _clock.Elapsed;
                 _queue.CompleteAdding();
             }
         }
 
-        // ---- MP4 ----------------------------------------------------------------------
-
-        private Task RunMp4EncoderAsync()
+        /// <summary>Runs an encoder on its own thread. If it fails, the capture stops too and <see cref="EndedByItself"/> turns true.</summary>
+        private Task RunEncoder(string name, Action encode)
         {
             var done = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            var encoder = _encoder!;
             var thread = new Thread(() =>
             {
                 try
                 {
-                    try
-                    {
-                        foreach (var frame in _queue.GetConsumingEnumerable())
-                        {
-                            if (_cancelled) break;
-                            encoder.AddFrame(frame.Data, frame.Time);
-                        }
-                        if (!_cancelled) encoder.Finish();
-                    }
-                    finally
-                    {
-                        encoder.Dispose();
-                    }
+                    encode();
                     done.SetResult(true);
                 }
                 catch (Exception ex)
                 {
-                    Log.Error("Gravação: MP4", ex);
+                    Log.Error("Gravação: " + name, ex);
+                    _clock.Stop();
+                    _stop = true;
                     done.SetException(ex);
                 }
             })
-            { IsBackground = true, Name = "ShotMark MP4" };
+            { IsBackground = true, Name = "ShotMark " + name };
             thread.Start();
             return done.Task;
         }
+
+        // ---- MP4 ----------------------------------------------------------------------
+
+        private Task RunMp4EncoderAsync() => RunEncoder("MP4", () =>
+        {
+            using var encoder = _encoder!; // without Finish, this also removes the partial file
+            bool any = false;
+            foreach (var frame in _queue.GetConsumingEnumerable())
+            {
+                if (_cancelled) return;
+                encoder.AddFrame(frame.Data, frame.Time);
+                any = true;
+            }
+            if (any && !_cancelled) encoder.Finish();
+        });
 
         // ---- GIF ----------------------------------------------------------------------
 
-        private Task RunGifEncoderAsync()
+        private Task RunGifEncoderAsync() => RunEncoder("GIF", () =>
         {
-            var done = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            var thread = new Thread(() =>
+            double scale = Math.Min(1.0, 960.0 / _area.Width);
+            int w = _area.Width, h = _area.Height;
+            if (scale < 0.999)
             {
-                try
+                w = Math.Max(1, (int)Math.Round(_area.Width * scale));
+                h = Math.Max(1, (int)Math.Round(_area.Height * scale));
+            }
+
+            FileStream? file = null;
+            GifWriter? gif = null;
+            try
+            {
+                byte[]? last = null;
+                foreach (var frame in _queue.GetConsumingEnumerable())
                 {
-                    var gif = new GifWriter();
-                    double scale = Math.Min(1.0, 960.0 / _area.Width);
-                    int w = _area.Width, h = _area.Height;
-                    if (scale < 0.999)
+                    if (_cancelled) return;
+                    if (last != null && last.AsSpan().SequenceEqual(frame.Data)) continue; // nothing moved
+                    last = frame.Data;
+                    if (gif == null)
                     {
-                        w = Math.Max(1, (int)Math.Round(_area.Width * scale));
-                        h = Math.Max(1, (int)Math.Round(_area.Height * scale));
+                        file = File.Create(_path);
+                        gif = new GifWriter(file);
                     }
-                    TimeSpan? last = null;
-                    foreach (var frame in _queue.GetConsumingEnumerable())
-                    {
-                        if (_cancelled) break;
-                        byte[] img = frame.Data;
-                        if (scale < 0.999) img = ScaleDown(img, _area.Width, _area.Height, w, h);
-                        if (last.HasValue) gif.SetLastDelay((int)(frame.Time - last.Value).TotalMilliseconds);
-                        gif.AddFrame(img, w, h, 1000 / _fps);
-                        last = frame.Time;
-                    }
-                    if (!_cancelled && gif.FrameCount > 0) gif.Save(_path);
-                    done.SetResult(true);
+                    gif.AddFrame(scale < 0.999 ? ScaleDown(last, _area.Width, _area.Height, w, h) : last, w, h, frame.Time);
                 }
-                catch (Exception ex)
-                {
-                    Log.Error("Gravação: GIF", ex);
-                    done.SetException(ex);
-                }
-            })
-            { IsBackground = true, Name = "ShotMark GIF" };
-            thread.Start();
-            return done.Task;
-        }
+                if (!_cancelled) gif?.Finish(_end);
+                file?.Dispose();
+            }
+            catch (Exception ex) when (gif != null)
+            {
+                // Players show what is there, so a good part of the recording is worth keeping.
+                try { file!.Dispose(); } catch (Exception) { /* e.g. disk full: the same error again */ }
+                if (gif.FrameCount > 2) throw new IOException($"{ex.Message}\n\nO GIF ficou gravado até esse ponto: {_path}", ex);
+                try { File.Delete(_path); } catch (Exception) { }
+                throw;
+            }
+            finally
+            {
+                if (_cancelled) try { file?.Dispose(); } catch (Exception) { }
+            }
+        });
 
         /// <summary>
         /// Shrinks a BGRA frame by averaging: every output pixel is the mean of the source area it

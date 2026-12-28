@@ -37,7 +37,7 @@ namespace ShotMark.Platform.Linux
         /// Runs a tool to completion, feeding <paramref name="input"/> to its stdin and collecting stdout.
         /// Exit code -1 means it could not be started or was killed after the timeout.
         /// </summary>
-        public static Result Run(string file, IEnumerable<string> args, byte[]? input = null, int timeoutMs = 15000, (string Name, string Value)? variable = null)
+        public static Result Run(string file, IEnumerable<string> args, byte[]? input = null, int timeoutMs = 15000)
         {
             try
             {
@@ -50,7 +50,9 @@ namespace ShotMark.Platform.Linux
                     RedirectStandardError = true,
                 };
                 foreach (string arg in args) psi.ArgumentList.Add(arg);
-                if (variable is var (name, value)) psi.Environment[name] = value;
+                // Tesseract alone is faster with one thread; two at once (the user's and the indexer's) take many times
+                // longer without this, each thread spinning while it waits for the others.
+                psi.Environment["OMP_THREAD_LIMIT"] = "1";
 
                 using var process = Process.Start(psi);
                 if (process == null) return new Result(-1, Array.Empty<byte>(), "");

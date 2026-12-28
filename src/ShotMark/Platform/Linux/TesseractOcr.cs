@@ -43,8 +43,7 @@ namespace ShotMark.Platform.Linux
             try
             {
                 File.WriteAllBytes(file, png);
-                // Its four threads wait for each other in a loop: with the processor busy, half a second becomes half a minute.
-                var result = LinuxTools.Run(tesseract, new[] { file, "stdout", "-l", languages }, timeoutMs: 60000, variable: ("OMP_THREAD_LIMIT", "1"));
+                var result = LinuxTools.Run(tesseract, new[] { file, "stdout", "-l", languages }, timeoutMs: 60000);
                 if (!result.Ok)
                     throw new InvalidOperationException("O Tesseract não conseguiu ler a imagem: " + LastLine(result.Error));
 

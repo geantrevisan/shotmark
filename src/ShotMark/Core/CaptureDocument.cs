@@ -34,6 +34,12 @@ namespace ShotMark.Core
 
         /// <summary>What the searchable text of this capture was read from (see Services.TextIndexer); null = not read yet.</summary>
         internal (Bitmap Image, string Covers)? IndexedFrom { get; set; }
+
+        /// <summary>Why the last attempt to write the file failed (kept by the editor; only meaningful while the document is unsaved).</summary>
+        internal Exception? SaveError { get; set; }
+
+        /// <summary>Deleted by the user: a write that was still failing must not bring it back.</summary>
+        internal bool Deleted { get; set; }
     }
 
     /// <summary>
@@ -112,6 +118,15 @@ namespace ShotMark.Core
             lock (Gate) return Pending.Exists(p => string.Equals(p.Path, path, StringComparison.OrdinalIgnoreCase));
         }
 
+        /// <summary>Files whose last write failed. Their documents are still in memory and will be written there later.</summary>
+        private static readonly HashSet<string> Unwritten = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>True when the name belongs to a document, even if the file is not on disk: a new capture must not take it.</summary>
+        internal static bool IsClaimed(string path)
+        {
+            lock (Gate) return Unwritten.Contains(path) || IsPending(path);
+        }
+
         /// <summary>Waits for every queued file to be on disk (before exiting, or before reading a file just saved).</summary>
         public static void FlushPending(int timeoutMs = 20000)
         {
@@ -153,15 +168,22 @@ namespace ShotMark.Core
                 Pending.Add(write);
                 return _lastWrite = _lastWrite.ContinueWith(_ =>
                 {
+                    bool done = false;
                     try
                     {
                         Write(write);
+                        done = true;
                     }
                     finally
                     {
                         write.Preview?.Dispose();
                         write.Image = write.Preview = null; // the finished task stays referenced: don't keep the capture alive
-                        lock (Gate) Pending.Remove(write);
+                        lock (Gate)
+                        {
+                            Pending.Remove(write);
+                            if (done) Unwritten.Remove(path);
+                            else Unwritten.Add(path);
+                        }
                     }
                 }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
             }
@@ -213,8 +235,16 @@ namespace ShotMark.Core
         private static readonly ConcurrentDictionary<string, (string Path, DateTime Written)> Copies =
             new ConcurrentDictionary<string, (string, DateTime)>(StringComparer.OrdinalIgnoreCase);
 
-        /// <summary>True when the last edits of this file are safe in a copy beside it (see <see cref="SavedToCopyException"/>).</summary>
-        internal static bool HasCopy(string? path) => path != null && Copies.TryGetValue(path, out var copy) && File.Exists(copy.Path);
+        /// <summary>The edits in the copy of this file were saved somewhere else: the copy goes away, after the queued writes.</summary>
+        internal static void ForgetCopy(string path) => AfterWrites(() => DropCopy(path));
+
+        /// <summary>The user chose to stay with the copy: it is a capture of its own now, and later saves of the file leave it alone.</summary>
+        internal static void KeepCopy(string path) => AfterWrites(() => Copies.TryRemove(path, out _));
+
+        private static void AfterWrites(Action action)
+        {
+            lock (Gate) _lastWrite = _lastWrite.ContinueWith(_ => action(), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+        }
 
         /// <summary>The same copy is reused while the file stays blocked, instead of leaving one per attempt.</summary>
         private static string CopyFor(string path)
@@ -276,7 +306,16 @@ namespace ShotMark.Core
             ImageUtil.RememberPng(image, png); // saving the edits writes the same picture back
 
             var doc = new CaptureDocument(image) { FilePath = path };
-            var manifest = json != null ? JsonSerializer.Deserialize<Manifest>(json, AnnotationSerializer.Options) : null;
+            Manifest? manifest;
+            try
+            {
+                manifest = json != null ? JsonSerializer.Deserialize<Manifest>(json, AnnotationSerializer.Options) : null;
+            }
+            catch (Exception ex) when (ex is JsonException or NotSupportedException)
+            {
+                throw new InvalidDataException("As anotações deste arquivo não puderam ser lidas. " +
+                    "Se ele foi salvo por uma versão mais nova do ShotMark, atualize o programa para abri-lo.", ex);
+            }
             if (manifest != null)
             {
                 if (!string.IsNullOrEmpty(manifest.Id)) doc.Id = manifest.Id;
@@ -288,15 +327,19 @@ namespace ShotMark.Core
         }
 
         /// <summary>Only the annotations of a project file (the picture is not read).</summary>
-        internal static List<Annotation> LoadAnnotations(string path)
+        /// <param name="createdUtc">When the capture was taken.</param>
+        internal static List<Annotation> LoadAnnotations(string path, out DateTime createdUtc)
         {
+            createdUtc = default;
             using var fs = SafeFile.OpenShared(path);
             using var zip = new ZipArchive(fs, ZipArchiveMode.Read);
             var entry = zip.GetEntry(ManifestEntry);
             if (entry == null) return new List<Annotation>();
             using var s = entry.Open();
             using var reader = new StreamReader(s, Encoding.UTF8);
-            return JsonSerializer.Deserialize<Manifest>(reader.ReadToEnd(), AnnotationSerializer.Options)?.Annotations ?? new List<Annotation>();
+            var manifest = JsonSerializer.Deserialize<Manifest>(reader.ReadToEnd(), AnnotationSerializer.Options);
+            createdUtc = manifest?.CreatedUtc ?? default;
+            return manifest?.Annotations ?? new List<Annotation>();
         }
 
         /// <summary>True for a whole project file (not one cut short while it was being written).</summary>

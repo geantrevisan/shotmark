@@ -165,12 +165,6 @@ namespace ShotMark.Editor
 
             UpdateUi();
             ToolHint.Text = ToolHints[EditorTool.Arrow];
-            if (!PlatformServices.Current.SupportsGlobalHotkeys)
-            {
-                EmptyHintBefore.Text = "Clique em ";
-                EmptyHintKey.Text = "Nova captura";
-                EmptyHintAfter.Text = " ou use um atalho do sistema (veja Configurações › Atalhos),";
-            }
             ApplySettings();
         }
 
@@ -205,6 +199,12 @@ namespace ShotMark.Editor
         /// <summary>The global hotkeys are the user's choice (most start empty): show the ones really in use.</summary>
         private void ShowHotkeyHints(AppSettings s)
         {
+            bool system = !PlatformServices.Current.SupportsGlobalHotkeys;
+            bool none = system || (!s.UsePrintScreenKey && s.RegionHotkey.IsEmpty);
+            EmptyHintBefore.Text = none ? "Clique em " : "Aperte ";
+            EmptyHintKey.Text = none ? "Nova captura" : s.UsePrintScreenKey ? "Print Screen" : s.RegionHotkey.ToString().Replace(" + ", "+");
+            EmptyHintAfter.Text = system ? " ou use um atalho do sistema (veja Configurações › Atalhos)," : none ? "," : " em qualquer programa,";
+
             string key = !s.FullScreenHotkey.IsEmpty ? s.FullScreenHotkey.ToString().Replace(" + ", "+")
                 : s.UsePrintScreenKey ? "Shift+Print Screen" : "";
             ToolTip.SetTip(CaptureFullButton, "Capturar todas as telas" + (key.Length > 0 ? $"  ({key})" : ""));
@@ -220,6 +220,8 @@ namespace ShotMark.Editor
         public void OpenDocument(CaptureDocument doc)
         {
             _openRequest++;
+            if (ReferenceEquals(doc, _doc)) return; // opening it again would only forget the undo steps
+            doc.Deleted = false;
             CloseInlineEditor(commit: true);
             FlushClipboard();
             SaveCurrent(showStatus: false);
@@ -227,7 +229,7 @@ namespace ShotMark.Editor
             _doc = doc;
             _dirty = doc.FilePath == null || unsaved;   // new captures/imports get saved into the library
             _firstSavePending = doc.FilePath != null && DocumentStore.IsPending(doc.FilePath);
-            _saving = Task.CompletedTask;
+            _saving = _writing.GetValueOrDefault(doc) ?? Task.CompletedTask;
             _saveFailures = 0;
             _autosave.Interval = AutosaveDelay;
             ResetClipboardSync();
@@ -789,9 +791,8 @@ namespace ShotMark.Editor
         private void CopyImage_Click(object? sender, RoutedEventArgs e) => CopyToClipboard();
 
         /// <summary>Writes the annotated image to a temp PNG and returns its path.</summary>
-        private string? ExportTempPng()
+        private string? ExportTempPng(Bitmap? img)
         {
-            var img = FinishedImage();
             if (img == null || _doc == null) return null;
             string dir = TempFolder.Root;
             string name = string.Concat(_doc.DisplayName.Split(Path.GetInvalidFileNameChars()));
@@ -804,7 +805,7 @@ namespace ShotMark.Editor
         {
             try
             {
-                var path = ExportTempPng();
+                var path = ExportTempPng(FinishedImage());
                 if (path == null) return;
                 if (PutFileOnClipboard(path))
                 {
@@ -889,14 +890,9 @@ namespace ShotMark.Editor
             e.Handled = true;
             try
             {
-                var path = ExportTempPng();
+                var path = ExportTempPng(FinishedImage());
                 if (path == null) return;
-                var file = await StorageProvider.TryGetFileFromPathAsync(path);
-                if (file == null) return;
-                var data = new DataTransfer();
-                data.Add(DataTransferItem.CreateFile(file));
-                var effect = await DragDrop.DoDragDropAsync(e, data, DragDropEffects.Copy);
-                if (effect != DragDropEffects.None) SetStatus("Imagem arrastada.");
+                if (await FileDrag.RunAsync(e, this, path)) SetStatus("Imagem arrastada.");
             }
             catch (Exception ex)
             {
@@ -1556,6 +1552,7 @@ namespace ShotMark.Editor
             Cursor = new Cursor(StandardCursorType.Wait);
             try
             {
+                var read = (Image: doc.Image, Covers: Redaction.Key(doc.Annotations));
                 var image = Redaction.VisibleImage(doc.Image, doc.Annotations); // never what the user has hidden
                 string text = await Task.Run(() => PlatformServices.Current.RecognizeTextAsync(image));
                 Cursor = Cursor.Default;
@@ -1564,9 +1561,11 @@ namespace ShotMark.Editor
                     SetStatus("Nenhum texto encontrado.");
                     return;
                 }
-                ImageClipboard.Cancel(); // the text stays: neither a copy on its way nor later edits replace it
                 await TextClipboard.SetAsync(this, text);
-                if (doc.FilePath != null) LibraryIndex.Set(doc.FilePath, text);
+                // Only for the capture as it was saved. Otherwise the next save has it read again: what is hidden then
+                // must not stay in the index.
+                if (doc.FilePath != null && doc.IndexedFrom is { } saved && ReferenceEquals(saved.Image, read.Image) && saved.Covers == read.Covers)
+                    LibraryIndex.Set(doc.FilePath, text);
                 SetStatus("Texto reconhecido copiado para a área de transferência.");
                 await TextInputDialog.ShowAsync(this, "Texto reconhecido", text, readOnly: true);
             }
@@ -1839,11 +1838,13 @@ namespace ShotMark.Editor
                 {
                     bool isOpen = SamePath(_doc?.FilePath, item.Path);
                     _unsaved.RemoveAll(d => SamePath(d.FilePath, item.Path)); // or a retry would bring it back
+                    foreach (var doc in _writing.Keys.Where(d => SamePath(d.FilePath, item.Path))) doc.Deleted = true;
                     if (isOpen)
                     {
                         CloseInlineEditor(commit: false);
                         _autosave.Stop();
                         _dirty = false;
+                        _doc!.Deleted = true;
                         _doc = null;
                         _history.Clear();
                         Surface.SetDocument(null);

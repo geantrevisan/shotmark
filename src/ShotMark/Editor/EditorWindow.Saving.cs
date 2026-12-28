@@ -29,6 +29,8 @@ namespace ShotMark.Editor
         /// <summary>The app queued the first save of this capture and the file was not seen on disk yet.</summary>
         private bool _firstSavePending;
         private int _saveFailures;
+        /// <summary>The last write of each document whose result was not dealt with yet: its document may not be open any more.</summary>
+        private readonly Dictionary<CaptureDocument, Task> _writing = new Dictionary<CaptureDocument, Task>();
         private bool _asking;
         private bool _closed;
         private bool _closeConfirmed;
@@ -71,10 +73,11 @@ namespace ShotMark.Editor
             if (_doc == null || !_dirty) return;
             var doc = _doc;
             _dirty = false;
-            var saving = _saving = StartSave(doc);
+            var saving = _saving = _writing[doc] = StartSave(doc);
             try
             {
-                await saving;
+                try { await saving; }
+                finally { if (_writing.GetValueOrDefault(doc) == saving) _writing.Remove(doc); }
                 if (showStatus) SetStatus($"Salvo em {doc.FilePath}");
                 else if (_saveFailures > 0 && ReferenceEquals(doc, _doc)) SetStatus("As alterações pendentes foram salvas.");
                 if (ReferenceEquals(doc, _doc)) _saveFailures = 0;
@@ -93,6 +96,7 @@ namespace ShotMark.Editor
         private void RetryCurrentLater(Exception error)
         {
             if (_closed) return;
+            if (_doc != null) _doc.SaveError = error;
             _dirty = true;
             int seconds = Math.Min(30, 3 << Math.Min(4, _saveFailures++));
             _autosave.Interval = TimeSpan.FromSeconds(seconds);
@@ -120,7 +124,8 @@ namespace ShotMark.Editor
 
         private void KeepUnsaved(CaptureDocument doc, Exception error)
         {
-            if (_closed) return;
+            if (_closed || doc.Deleted) return;
+            doc.SaveError = error;
             if (!_unsaved.Contains(doc)) _unsaved.Add(doc);
             _retryTimer.Start();
             AskAboutUnsaved(error);
@@ -141,6 +146,7 @@ namespace ShotMark.Editor
                 }
                 catch (Exception ex)
                 {
+                    doc.SaveError = ex;
                     Log.Info("Nova tentativa de salvar falhou: " + ex.Message);
                 }
             }
@@ -176,7 +182,9 @@ namespace ShotMark.Editor
         {
             while (true)
             {
-                var choice = await SaveFailedDialog.ShowAsync(this, doc.DisplayName, Explain(error));
+                // Each document has its own reason: the message may name its file.
+                var reason = doc.SaveError ?? error;
+                var choice = await SaveFailedDialog.ShowAsync(this, doc.DisplayName, Explain(reason), reason is SavedToCopyException);
                 bool open = ReferenceEquals(doc, _doc);
                 if (open ? !_dirty : !_unsaved.Contains(doc)) return true; // a retry got through meanwhile
                 string? path = null;
@@ -185,10 +193,12 @@ namespace ShotMark.Editor
                     case SaveFailedChoice.Later:
                         return false;
                     case SaveFailedChoice.Discard:
+                        if (doc.FilePath != null) DocumentStore.KeepCopy(doc.FilePath);
                         if (open)
                         {
                             _dirty = false;
                             _saving = Task.CompletedTask; // or closing would ask about the failed save again
+                            _firstSavePending = false;
                         }
                         else
                         {
@@ -201,6 +211,7 @@ namespace ShotMark.Editor
                         if (path == null) continue;
                         break;
                 }
+                string? before = doc.FilePath;
                 try
                 {
                     var saving = StartSave(doc, path);
@@ -211,6 +222,7 @@ namespace ShotMark.Editor
                     }
                     await saving;
                     _unsaved.Remove(doc);
+                    if (before != null && !SamePath(before, doc.FilePath)) DocumentStore.ForgetCopy(before);
                     SetStatus($"Salvo em {doc.FilePath}");
                     RefreshLibrary();
                     UpdateUi();
@@ -221,7 +233,8 @@ namespace ShotMark.Editor
                     Log.Error("Salvar captura", ex);
                     if (ReferenceEquals(doc, _doc)) _dirty = true;
                     else if (!_unsaved.Contains(doc)) _unsaved.Add(doc);
-                    error = ex;
+                    if (path != null) doc.FilePath = before; // the next attempts go to its own file again, not to the place that failed
+                    doc.SaveError = error = ex;
                 }
             }
         }
@@ -256,15 +269,29 @@ namespace ShotMark.Editor
             }
 
             Exception? first = null;
+            // Switched away from a moment ago, and the failure of its save was not reported here yet.
+            foreach (var (doc, task) in _writing)
+            {
+                if (task.IsCompletedSuccessfully || doc.Deleted || ReferenceEquals(doc, _doc) || _unsaved.Contains(doc)) continue;
+                _unsaved.Add(doc);
+                doc.SaveError = Reason(task);
+                first ??= doc.SaveError;
+            }
             foreach (var (doc, task) in saves)
             {
-                if (task.IsCompletedSuccessfully) _unsaved.Remove(doc);
-                else first ??= Reason(task);
+                if (task.IsCompletedSuccessfully)
+                {
+                    _unsaved.Remove(doc);
+                    continue;
+                }
+                doc.SaveError = Reason(task);
+                first ??= doc.SaveError;
             }
             if (_doc != null && !_saving.IsCompletedSuccessfully)
             {
                 _dirty = true;
-                first ??= Reason(_saving);
+                _doc.SaveError = Reason(_saving);
+                first ??= _doc.SaveError;
             }
             return first;
         }
@@ -340,7 +367,7 @@ namespace ShotMark.Editor
             _asking = false;
             if (!resolved)
             {
-                if (_dirty) RetryCurrentLater(error);
+                if (_dirty) RetryCurrentLater(_doc?.SaveError ?? error);
                 if (_unsaved.Count > 0) _retryTimer.Start();
             }
             return resolved;
@@ -477,7 +504,7 @@ namespace ShotMark.Editor
             }
             try
             {
-                var now = ExportTempPng();
+                var now = ExportTempPng(Flattened()); // by itself, so a crop still being adjusted stays pending
                 if (now != null && !SamePath(now, path)) PutFileOnClipboard(now);
             }
             catch (Exception ex)

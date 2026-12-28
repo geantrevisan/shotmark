@@ -163,8 +163,9 @@ namespace ShotMark.Services
         // ---- old captures ------------------------------------------------------------
 
         /// <summary>
-        /// Older versions stored the text of hidden areas, and "no text" for every capture when the OCR program
-        /// was not working. Those entries are dropped once, to be read again; so are the ones of deleted files.
+        /// Older versions stored the text of hidden areas, kept the text of what was cropped away later, and stored
+        /// "no text" for every capture when the OCR program was not working. Those entries are dropped once, to be
+        /// read again; so are the ones of deleted files.
         /// </summary>
         internal static void Upgrade()
         {
@@ -177,7 +178,9 @@ namespace ShotMark.Services
                 bool keep = false;
                 try
                 {
-                    keep = text.Length > 0 && File.Exists(path) && Redaction.Covers(DocumentStore.LoadAnnotations(path)).Count == 0;
+                    keep = text.Length > 0 && File.Exists(path) && Redaction.Covers(DocumentStore.LoadAnnotations(path, out var created)).Count == 0
+                        // The text was read right after the capture; nothing tells whether a later edit cropped it.
+                        && File.GetLastWriteTimeUtc(path) - created < TimeSpan.FromSeconds(3);
                 }
                 catch (Exception ex)
                 {

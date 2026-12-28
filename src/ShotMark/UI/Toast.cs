@@ -260,6 +260,7 @@ namespace ShotMark.UI
                     },
                 };
                 ToolTip.SetTip(picture, "Arraste para outro programa, ou clique para editar");
+                ToolTip.SetPlacement(picture, PlacementMode.Top); // below, it would hide the buttons
 
                 Point? start = null;
                 Task<string>? file = null;

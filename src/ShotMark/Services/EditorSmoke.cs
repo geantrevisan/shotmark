@@ -8,6 +8,7 @@ using Avalonia;
 using Avalonia.Collections;
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Media.Imaging;
 using ShotMark.Core;
 using ShotMark.Editor;
@@ -44,6 +45,7 @@ namespace ShotMark.Services
                 nameof(IPlatform.SetClipboardImage) => Put((Bitmap)args![0]!),
                 nameof(IPlatform.PrepareClipboardImage) => (Func<bool>)(() => Put((Bitmap)args![0]!)),
                 nameof(IPlatform.GetClipboardImage) => Image,
+                nameof(IPlatform.SetClipboardFiles) => ++Token > 0,
                 _ => method.Invoke(Rest, args),
             };
         }
@@ -164,6 +166,22 @@ namespace ShotMark.Services
             clip.Busy = false;
             expect(await Until(() => Covered(clip)), "Área de transferência: não tentou de novo depois de ocupada");
 
+            // The copied file follows the edits by itself; a crop still being adjusted is not applied by that.
+            var doc = await Capture(w, image);
+            w.MoreButton.ContextMenu!.Items.OfType<MenuItem>().First(i => (string?)i.Header == "Copiar como arquivo")
+                .RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            w.Surface.AddLayer(Cover());
+            Press(w, Key.X, KeyModifiers.None);
+            w.Surface.Press(new Point(20, 20));
+            w.Surface.Drag(new Point(500, 500));
+            w.Surface.Release();
+            await Task.Delay(900);
+            expect(w.Surface.PendingCrop != null && doc.Image.PixelSize == image.PixelSize, "Copiar como arquivo: o recorte pendente foi aplicado sozinho");
+            Press(w, Key.V, KeyModifiers.None);
+            w.OpenDocument(doc);
+            Press(w, Key.Z);
+            expect(doc.Annotations.Count == 0, "Abrir de novo a captura aberta: perdeu o desfazer");
+
             // Layers travel with the picture, until something else is copied.
             await ImageClipboard.SetAsync(image, "[]");
             expect(ImageClipboard.Layers == "[]", "Camadas copiadas: sumiram");
@@ -230,15 +248,16 @@ namespace ShotMark.Services
             var first = w.LibraryShown[0];
 
             expect(ToolTip.GetPlacement(w.CaptureFullButton) == PlacementMode.Bottom, "Dicas: não podem ficar embaixo do mouse");
+            // The search box starts a search of its own, which may take the place of the one asked for here.
             w.LibrarySearch.Text = "orcamento";
             await w.ApplyLibraryFilterAsync();
-            expect(w.LibraryShown.Count == 1 && w.LibraryShown[0].FileName == "Orçamento antigo", "Biblioteca: a busca não achou a captura mais antiga");
+            expect(await Until(() => w.LibraryShown.Count == 1 && w.LibraryShown[0].FileName == "Orçamento antigo"), "Biblioteca: a busca não achou a captura mais antiga");
             w.LibrarySearch.Text = "nada disso existe";
             await w.ApplyLibraryFilterAsync();
-            expect(w.LibraryShown.Count == 0 && w.LibraryEmpty.IsVisible, "Biblioteca: busca sem resultado deveria avisar");
+            expect(await Until(() => w.LibraryShown.Count == 0 && w.LibraryEmpty.IsVisible), "Biblioteca: busca sem resultado deveria avisar");
             w.LibrarySearch.Text = "";
             await w.ApplyLibraryFilterAsync();
-            expect(w.LibraryShown.Count == total && ReferenceEquals(w.LibraryShown[0], first), "Biblioteca: limpar a busca não trouxe tudo de volta");
+            expect(await Until(() => w.LibraryShown.Count == total && ReferenceEquals(w.LibraryShown[0], first)), "Biblioteca: limpar a busca não trouxe tudo de volta");
             expect(w.LibraryList.SelectedItem is LibraryItem open && w.Title!.StartsWith(open.FileName, StringComparison.Ordinal), "Biblioteca: limpar a busca não voltou à captura aberta");
             expect(LibraryItem.DateInName("Captura 2024-02-03 12.30.45") == new DateTime(2024, 2, 3, 12, 30, 45), "Biblioteca: data no nome");
             var preview = DocumentStore.LoadPreview(one, 160, out var captured);

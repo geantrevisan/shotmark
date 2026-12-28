@@ -411,6 +411,10 @@ namespace ShotMark.Services
             await StepAsync("configurações mescladas, atualização e OCR em faixas", () => TestSettingsAndUpdates(Expect, Out("update")));
             await StepAsync("captura", () => CaptureSmoke.RunAsync(baseImage, Expect));
             await StepAsync("janela do editor", () => EditorSmoke.RunAsync(baseImage, outDir, Expect));
+            Step("gravação: GIF", () => RecordingSmoke.Gif(outDir, Expect));
+            Step("gravação: janelas e tamanho", () => RecordingSmoke.Placement(Expect));
+            await StepAsync("gravação", () => Task.Run(() => RecordingSmoke.Recorder(outDir, Expect)));
+            await StepAsync("captura com rolagem", () => Task.Run(() => ScrollSmoke.RunAsync(Fail)));
 
             // ---- optional sample from the Windows version ---------------------------------
             string? sample = samplePath ?? (File.Exists(Out("sample.smk")) ? Out("sample.smk") : null);
@@ -587,6 +591,14 @@ namespace ShotMark.Services
                 ImageUtil.ToBgra(ImageUtil.Flatten(image, AnnotationSerializer.Clone(layers.ToList()))).AsSpan()
                     .SequenceEqual(ImageUtil.ToBgra(ImageUtil.Flatten(changed, AnnotationSerializer.Clone(layers.ToList()))));
 
+            Bitmap Alone(Bitmap source)
+            {
+                var clear = new byte[w * h * 4];
+                var inside = ImageUtil.ToBgra(source, px);
+                for (int y = 0; y < px.Height; y++) Array.Copy(inside, y * px.Width * 4, clear, ((px.Y + y) * w + px.X) * 4, px.Width * 4);
+                return ImageUtil.FromBgra(clear, w, h);
+            }
+
             var covers = new Func<Annotation>[]
             {
                 () => Over(new RedactAnnotation { Opacity = 0.2, ColorHex = "#40FF0000" }),
@@ -610,6 +622,33 @@ namespace ShotMark.Services
                 // Next to it, a second mosaic must not take its colours from what the first one hides.
                 var beside = new PixelateAnnotation { X1 = px.Right, Y1 = px.Y, X2 = px.Right + 80, Y2 = px.Bottom, Seed = 9 };
                 expect(Same(cover(), beside) && Same(beside, cover()), $"{name}: o mosaico vizinho usa os dados");
+                foreach (double zoom in new[] { 1.5, 2, 3.7 })
+                {
+                    var odd = new MagnifyAnnotation { X1 = 380, Y1 = 290, X2 = 451, Y2 = 354, Zoom = zoom };
+                    expect(Same(cover(), odd) && Same(odd, cover()), $"{name}: a borda aparece na lupa de {zoom}×");
+                }
+                // Transparent around the area (a shadow, rounded corners): the hidden pixels must not show through there.
+                var clear = new MagnifyAnnotation { X1 = 380, Y1 = 290, X2 = 451, Y2 = 354, Zoom = 1.5 };
+                expect(ImageUtil.ToBgra(ImageUtil.Flatten(Alone(image), new[] { cover(), clear })).AsSpan()
+                        .SequenceEqual(ImageUtil.ToBgra(ImageUtil.Flatten(Alone(changed), new[] { cover(), clear }))),
+                    $"{name}: os dados aparecem na lupa sobre uma imagem transparente");
+                if (!cover().AlwaysOpaque) continue;
+                foreach (double scale in new[] { 0.13, 0.5, 0.9, 1.3, 2, 8 })
+                {
+                    byte[] Scaled(Bitmap source)
+                    {
+                        source = ImageUtil.Crop(source, new PixelRect(330, 270, 250, 150)); // small: 8× is a lot of pixels
+                        var size = new PixelSize((int)(source.PixelSize.Width * scale), (int)(source.PixelSize.Height * scale));
+                        double sx = (double)size.Width / source.PixelSize.Width, sy = (double)size.Height / source.PixelSize.Height;
+                        var canvas = new EditorCanvas();
+                        var doc = new CaptureDocument(source) { Annotations = { cover() } };
+                        doc.Annotations[0].Offset(-330, -270);
+                        canvas.SetDocument(doc);
+                        canvas.TransformImage(i => ImageUtil.Resize(i, size.Width, size.Height), p => new Point(p.X * sx, p.Y * sy), scale);
+                        return ImageUtil.ToBgra(ImageUtil.Flatten(doc.Image, doc.Annotations));
+                    }
+                    expect(Scaled(image).AsSpan().SequenceEqual(Scaled(changed)), $"{name}: redimensionar para {scale:P0} descobre a borda");
+                }
             }
 
             // Every partly covered pixel is painted, and with one flat colour.
