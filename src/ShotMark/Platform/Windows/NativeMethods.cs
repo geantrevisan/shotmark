@@ -52,6 +52,11 @@ namespace ShotMark.Platform.Windows
         public const uint LLKHF_ALTDOWN = 0x20;
         public const int VK_SHIFT = 0x10;
         public const int VK_CONTROL = 0x11;
+        public const int VK_MENU = 0x12;
+        public const uint VK_S = 0x53;
+        /// <summary>A code no keyboard and no program uses.</summary>
+        public const byte VK_UNASSIGNED = 0xE8;
+        public const uint KEYEVENTF_KEYUP = 0x2;
         public const int VK_LWIN = 0x5B;
         public const int VK_RWIN = 0x5C;
 
@@ -95,6 +100,9 @@ namespace ShotMark.Platform.Windows
         public static extern bool BringWindowToTop(IntPtr hWnd);
 
         public static bool IsKeyDown(int vk) => (GetAsyncKeyState(vk) & 0x8000) != 0;
+
+        [DllImport("user32.dll")]
+        public static extern void keybd_event(byte vk, byte scan, uint flags, IntPtr extraInfo);
 
         // ---- message loop for the hook thread ----
 

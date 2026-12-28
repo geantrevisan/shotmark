@@ -200,9 +200,10 @@ namespace ShotMark.Editor
         private void ShowHotkeyHints(AppSettings s)
         {
             bool system = !PlatformServices.Current.SupportsGlobalHotkeys;
-            bool none = system || (!s.UsePrintScreenKey && s.RegionHotkey.IsEmpty);
+            bool winShiftS = s.UseWinShiftS && PlatformServices.Current.CanTakeWinShiftS;
+            bool none = system || (!s.UsePrintScreenKey && !winShiftS && s.RegionHotkey.IsEmpty);
             EmptyHintBefore.Text = none ? "Clique em " : "Aperte ";
-            EmptyHintKey.Text = none ? "Nova captura" : s.UsePrintScreenKey ? "Print Screen" : s.RegionHotkey.ToString().Replace(" + ", "+");
+            EmptyHintKey.Text = none ? "Nova captura" : s.UsePrintScreenKey ? "Print Screen" : winShiftS ? "Win+Shift+S" : s.RegionHotkey.ToString().Replace(" + ", "+");
             EmptyHintAfter.Text = system ? " ou use um atalho do sistema (veja Configurações › Atalhos)," : none ? "," : " em qualquer programa,";
 
             string key = !s.FullScreenHotkey.IsEmpty ? s.FullScreenHotkey.ToString().Replace(" + ", "+")

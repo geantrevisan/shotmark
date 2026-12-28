@@ -50,6 +50,8 @@ namespace ShotMark.Core
 
         // ---- Captura ----
         public bool UsePrintScreenKey { get; set; } = true;
+        /// <summary>Win+Shift+S opens ShotMark instead of the Snipping Tool (Windows only).</summary>
+        public bool UseWinShiftS { get; set; } = true;
         public int DefaultDelaySeconds { get; set; }
         public bool IncludeCursor { get; set; }
         public bool ShowMagnifier { get; set; } = true;

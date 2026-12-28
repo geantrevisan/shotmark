@@ -119,10 +119,13 @@ namespace ShotMark.Platform
 
         IHotkeyBackend CreateHotkeys();
         /// <summary>
-        /// Takes over the Print Screen key system-wide (plain / Alt / Shift). Returns null when the platform
-        /// cannot do that; the app then registers Print Screen as ordinary hotkeys.
+        /// Takes over the Print Screen key system-wide (plain / Alt / Shift) and, where <see cref="CanTakeWinShiftS"/>,
+        /// Win+Shift+S. Returns null when the platform cannot do that; the app then registers Print Screen as
+        /// ordinary hotkeys.
         /// </summary>
-        IDisposable? HookPrintScreen(Action<PrintScreenAction> onPress);
+        IDisposable? HookCaptureKeys(Action<PrintScreenAction> onPress, bool printScreen, bool winShiftS);
+        /// <summary>Win+Shift+S opens the system's own capture tool, and ShotMark can take its place (Windows only).</summary>
+        bool CanTakeWinShiftS => false;
 
         // ---- services ----
         bool OcrAvailable { get; }

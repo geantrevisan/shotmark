@@ -77,7 +77,7 @@ namespace ShotMark.Platform
         public bool SupportsGlobalHotkeys => false;
         public IHotkeyBackend CreateHotkeys() => new NoHotkeys();
 
-        public IDisposable? HookPrintScreen(Action<PrintScreenAction> onPress) => null;
+        public IDisposable? HookCaptureKeys(Action<PrintScreenAction> onPress, bool printScreen, bool winShiftS) => null;
 
         // ---- services ----
 

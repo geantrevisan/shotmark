@@ -2,11 +2,11 @@
 # Gera os arquivos de release para Linux ou macOS em ./dist:
 #   Linux:  ShotMark-<versao>-linux-<arq>.tar.gz   (binário único + install.sh)
 #   macOS:  ShotMark-<versao>-macos-<arq>.zip      (ShotMark.app)
-# Uso: ./build-unix.sh [versao] [rid]      ex.: ./build-unix.sh 1.3.0 linux-x64
+# Uso: ./build-unix.sh [versao] [rid]      ex.: ./build-unix.sh 1.4.0 linux-x64
 #      rid: linux-x64 | linux-arm64 | osx-x64 | osx-arm64 (padrão: o desta máquina)
 set -e
 cd "$(dirname "$0")"
-VERSION="${1:-1.3.0}"
+VERSION="${1:-1.4.0}"
 RID="$2"
 if [ -z "$RID" ]; then
   case "$(uname -m)" in arm64|aarch64) ARCH=arm64 ;; *) ARCH=x64 ;; esac
