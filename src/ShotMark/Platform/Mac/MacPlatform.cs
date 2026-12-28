@@ -231,7 +231,7 @@ namespace ShotMark.Platform.Mac
         public IHotkeyBackend CreateHotkeys() => new MacHotkeys();
 
         /// <summary>There is no Print Screen key to take over: the app registers ordinary hotkeys (F13 stands in for it).</summary>
-        public IDisposable? HookPrintScreen(Action<PrintScreenAction> onPress) => null;
+        public IDisposable? HookCaptureKeys(Action<PrintScreenAction> onPress, bool printScreen, bool winShiftS) => null;
 
         // ---- services ----
 

@@ -18,7 +18,7 @@ public static class Ui {
   [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc p, IntPtr l);
   [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
-  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
   [DllImport("user32.dll", SetLastError = true)] static extern uint SendInput(uint n, INPUT[] i, int size);
@@ -37,6 +37,8 @@ public static class Ui {
     var i = new INPUT { type = 1 }; i.u.ki.vk = vk; i.u.ki.flags = (up ? 2u : 0u) | (vk == 0x2C ? 1u : 0u);
     if (SendInput(1, new[] { i }, Marshal.SizeOf(typeof(INPUT))) != 1) throw new Exception("SendInput: " + Marshal.GetLastWin32Error());
   }
+  public static void Down(int key) { Key((ushort)key, false); Thread.Sleep(15); }
+  public static void Up(int key) { Key((ushort)key, true); Thread.Sleep(15); }
   public static void Press(params int[] keys) {
     foreach (int k in keys) { Key((ushort)k, false); Thread.Sleep(15); }
     for (int n = keys.Length - 1; n >= 0; n--) { Key((ushort)keys[n], true); Thread.Sleep(15); }
@@ -61,7 +63,7 @@ public static class Ui {
 }
 '@
 [Ui]::SetProcessDPIAware() | Out-Null
-$PRINT = 0x2C; $ESC = 0x1B; $ENTER = 0x0D; $CTRL = 0x11; $SHIFT = 0x10; $ALT = 0x12; $X = 0x58; $C = 0x43; $S = 0x53; $T = 0x54; $V = 0x56; $G = 0x47
+$PRINT = 0x2C; $ESC = 0x1B; $ENTER = 0x0D; $CTRL = 0x11; $SHIFT = 0x10; $ALT = 0x12; $X = 0x58; $C = 0x43; $S = 0x53; $T = 0x54; $V = 0x56; $G = 0x47; $WIN = 0x5B
 $screen = [System.Windows.Forms.SystemInformation]::VirtualScreen
 $script:failures = @()
 function Check([bool]$ok, [string]$what) {
@@ -131,6 +133,25 @@ try {
     Check ($c1.R -gt 240 -and $c1.G -lt 15 -and $c2.G -gt 240 -and $c2.R -lt 15 -and $c3.B -gt 240 -and $c4.R -gt 240 -and $c4.G -gt 240 -and $c4.B -lt 15) "cores da captura ($c1 $c2 $c3 $c4)"
   }
   Check (Wait { (Captures).Count -eq $before + 1 }) 'a captura vai para a biblioteca'
+
+  # Win+Shift+S is ShotMark's: neither the Snipping Tool nor the Start menu may show up, whatever the order of the keys.
+  function SnippingTool { @(Get-Process -Name SnippingTool, ScreenClippingHost, ScreenSketch -ErrorAction SilentlyContinue).Count -gt 0 }
+  function Front { $p = 0; [Ui]::GetWindowThreadProcessId([Ui]::GetForegroundWindow(), [ref]$p) | Out-Null; (Get-Process -Id $p -ErrorAction SilentlyContinue).ProcessName }
+  $snipBefore = SnippingTool
+  foreach ($keys in @(, @($WIN, $SHIFT, $S)) + @(, @($SHIFT, $WIN, $S))) {
+    [Ui]::Press($keys)
+    Check (Wait { (Overlays).Count -eq 1 }) "Win+Shift+S abre a seleção ($($keys -join ' '))"
+    Start-Sleep 1
+    Check ((Front) -eq 'ShotMark') "a seleção fica na frente, sem o menu Iniciar ($(Front))"
+    CloseOverlay
+    Check ((Overlays).Count -eq 0) 'Esc fecha a seleção aberta com Win+Shift+S'
+  }
+  Check ($snipBefore -or -not (SnippingTool)) 'a Ferramenta de Captura do Windows não abre'
+  # Win and Shift released first, S still held and repeating.
+  [Ui]::Down($WIN); [Ui]::Down($SHIFT); [Ui]::Down($S); [Ui]::Up($SHIFT); [Ui]::Up($WIN); [Ui]::Hold($S, 20); Start-Sleep 1
+  Check ((Overlays).Count -eq 1 -and (Dialogs).Count -eq 0) 'Win+Shift+S com o S segurado abre uma seleção só'
+  Shot '04b-win-shift-s'
+  CloseOverlay
 
   [Ui]::Press($CTRL, $SHIFT, $X)
   Check (Wait { (Overlays).Count -eq 1 }) 'Ctrl+Shift+X abre a seleção'
@@ -258,6 +279,23 @@ try {
   Check ($gdi -le $gdi0 + 30) "sem vazamento de objetos do Windows ($gdi0 -> $gdi)"
   $errors = @(Select-String -Path $log -Pattern ' ERROR ' -SimpleMatch)
   Check ($errors.Count -eq 0) "log sem erros ($($errors.Count))"
+
+  # Turned off in the settings, Win+Shift+S goes back to Windows; Print Screen stays with ShotMark.
+  $script:app.Kill(); $script:app.WaitForExit()
+  $file = "$env:APPDATA\ShotMark\settings.json"
+  $json = Get-Content $file -Raw | ConvertFrom-Json
+  Check ($json.UseWinShiftS -eq $true) 'Win+Shift+S vem ligado'
+  $json.UseWinShiftS = $false; $json | ConvertTo-Json -Depth 5 | Set-Content $file
+  $starts = LogCount 'ShotMark iniciado'
+  $script:app = Start-Process $Exe -ArgumentList '--tray' -PassThru
+  Check (Wait { (LogCount 'ShotMark iniciado') -gt $starts } 40000) 'o app abre de novo'
+  Start-Sleep 3
+  [Ui]::Press($PRINT)
+  Check (Wait { (Overlays).Count -eq 1 }) 'com Win+Shift+S desligado, Print Screen continua funcionando'
+  CloseOverlay
+  [Ui]::Press($WIN, $SHIFT, $S); Start-Sleep 3
+  Check ((Overlays).Count -eq 0) 'com a opção desligada, Win+Shift+S não abre o ShotMark'
+  Shot '11-win-shift-s-do-windows'; Write-Host "Ferramenta de Captura aberta: $(SnippingTool); na frente: $(Front)"
 }
 finally {
   if ($script:app -and -not $script:app.HasExited) { $script:app.Kill() }

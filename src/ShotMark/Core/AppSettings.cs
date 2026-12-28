@@ -50,6 +50,8 @@ namespace ShotMark.Core
 
         // ---- Captura ----
         public bool UsePrintScreenKey { get; set; } = true;
+        /// <summary>Win+Shift+S opens ShotMark instead of the Snipping Tool (Windows only).</summary>
+        public bool UseWinShiftS { get; set; } = true;
         public int DefaultDelaySeconds { get; set; }
         public bool IncludeCursor { get; set; }
         public bool ShowMagnifier { get; set; } = true;
@@ -211,6 +213,7 @@ namespace ShotMark.Core
         {
             problems = new List<string>();
             var settings = new AppSettings();
+            bool knowsWinShiftS = false;
             try
             {
                 var bytes = System.Text.Encoding.UTF8.GetBytes(json);
@@ -219,6 +222,7 @@ namespace ShotMark.Core
                 while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
                 {
                     string name = reader.GetString() ?? "";
+                    knowsWinShiftS |= name == nameof(UseWinShiftS);
                     reader.Read();
                     using var value = JsonDocument.ParseValue(ref reader); // always moves past the value
                     var property = typeof(AppSettings).GetProperty(name, BindingFlags.Public | BindingFlags.Instance);
@@ -239,7 +243,16 @@ namespace ShotMark.Core
             {
                 problems.Add(ex.Message);
             }
+            // Written before the option existed, by someone who had already given Win+Shift+S to an action: that choice stays.
+            if (!knowsWinShiftS && settings.UsesHotkey(HotkeySetting.ModWin | HotkeySetting.ModShift, 0x53)) settings.UseWinShiftS = false;
             return settings;
+        }
+
+        private bool UsesHotkey(uint modifiers, uint key)
+        {
+            foreach (var h in new[] { RegionHotkey, WindowHotkey, FullScreenHotkey, RepeatHotkey, DelayedHotkey, OcrHotkey })
+                if (h != null && h.Modifiers == modifiers && h.Key == key) return true;
+            return false;
         }
 
         private static bool IsNullable(PropertyInfo property) =>

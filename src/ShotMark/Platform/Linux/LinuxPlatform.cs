@@ -225,9 +225,9 @@ namespace ShotMark.Platform.Linux
 
         public IHotkeyBackend CreateHotkeys() => SupportsGlobalHotkeys ? new X11Hotkeys() : new NoHotkeys();
 
-        public IDisposable? HookPrintScreen(Action<PrintScreenAction> onPress)
+        public IDisposable? HookCaptureKeys(Action<PrintScreenAction> onPress, bool printScreen, bool winShiftS)
         {
-            if (!SupportsGlobalHotkeys) return null;
+            if (!printScreen || !SupportsGlobalHotkeys) return null;
             try
             {
                 return X11PrintScreenHook.TryCreate(onPress);

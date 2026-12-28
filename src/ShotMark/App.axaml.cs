@@ -250,7 +250,8 @@ namespace ShotMark
         {
             if (!Platform.SupportsGlobalHotkeys)
                 return "O ShotMark está na bandeja. Clique no ícone para capturar, ou crie um atalho nas configurações do sistema (veja Configurações › Atalhos).";
-            string key = _printHookActive ? "Aperte Print Screen para capturar." : $"Use {Settings.RegionHotkey} para capturar.";
+            string key = _printHookActive ? "Aperte Print Screen para capturar."
+                : _winShiftSActive ? "Aperte Win+Shift+S para capturar." : $"Use {Settings.RegionHotkey} para capturar.";
             return "O ShotMark está na bandeja. " + key;
         }
 
@@ -408,7 +409,7 @@ namespace ShotMark
         {
             _hotkeys?.UnregisterAll();
             if (_hotkeysSuspended) return new List<string>(); // done when they come back
-            SetupPrintScreenHook();
+            SetupCaptureKeyHook();
             return RegisterHotkeys();
         }
 
@@ -668,7 +669,7 @@ namespace ShotMark
             return failed;
         }
 
-        private bool _printHookActive;
+        private bool _printHookActive, _winShiftSActive;
         private long _lastPrintScreen = long.MinValue / 2;
 
         private void OnPrintScreen(PrintScreenAction action)
@@ -693,21 +694,24 @@ namespace ShotMark
             _lastPrintScreen = Environment.TickCount64;
         }
 
-        /// <summary>Takes over Print Screen in every app (even if the system or another tool registered it).</summary>
-        private void SetupPrintScreenHook()
+        /// <summary>Takes over Print Screen and Win+Shift+S in every app (even if the system or another tool registered them).</summary>
+        private void SetupCaptureKeyHook()
         {
             _printHook?.Dispose();
             _printHook = null;
             _printHookActive = false;
-            if (!Settings.UsePrintScreenKey) return;
+            _winShiftSActive = false;
+            bool winShiftS = Settings.UseWinShiftS && Platform.CanTakeWinShiftS;
+            if (!Settings.UsePrintScreenKey && !winShiftS) return;
             try
             {
-                _printHook = Platform.HookPrintScreen(OnPrintScreen);
-                _printHookActive = _printHook != null;
+                _printHook = Platform.HookCaptureKeys(OnPrintScreen, Settings.UsePrintScreenKey, winShiftS);
+                _printHookActive = _printHook != null && Settings.UsePrintScreenKey;
+                _winShiftSActive = _printHook != null && winShiftS;
             }
             catch (Exception ex)
             {
-                Notify("Não foi possível usar a tecla Print Screen: " + ex.Message, warning: true);
+                Notify("Não foi possível assumir as teclas de captura: " + ex.Message, warning: true);
             }
         }
 
@@ -1423,6 +1427,7 @@ namespace ShotMark
         private string? StopKeys()
         {
             if (_printHookActive) return "Print Screen";
+            if (_winShiftSActive) return "Win+Shift+S";
             string key = Settings.RegionHotkey.ToString();
             return Settings.RegionHotkey.IsEmpty || _hotkeys == null || _takenHotkeys.Exists(t => t.Hotkey.ToString() == key) ? null : key;
         }

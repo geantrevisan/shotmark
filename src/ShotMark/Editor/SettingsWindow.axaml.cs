@@ -90,6 +90,8 @@ namespace ShotMark.Editor
                 PrintScreenNote.Text = note;
                 PrintScreenNote.IsVisible = true;
             }
+            WinShiftSCard.IsVisible = PlatformServices.Current.CanTakeWinShiftS;
+            if (WinShiftSCard.IsVisible) HotkeysDesc.Text += " Print Screen e Win+Shift+S ficam na página Captura.";
             if (OperatingSystem.IsWindows()) return;
 
             StartTitle.Text = "Iniciar com o sistema";
@@ -139,6 +141,7 @@ namespace ShotMark.Editor
             ShowNotifications.IsChecked = s.ShowNotifications;
 
             UsePrintScreen.IsChecked = s.UsePrintScreenKey;
+            UseWinShiftS.IsChecked = s.UseWinShiftS;
             Delay3.IsChecked = s.DefaultDelaySeconds <= 3; // 0 = never chosen: the delayed capture waits 3 s
             Delay5.IsChecked = s.DefaultDelaySeconds is > 3 and <= 5;
             Delay10.IsChecked = s.DefaultDelaySeconds > 5;
@@ -190,6 +193,7 @@ namespace ShotMark.Editor
             s.ShowNotifications = ShowNotifications.IsChecked == true;
 
             s.UsePrintScreenKey = UsePrintScreen.IsChecked == true;
+            s.UseWinShiftS = UseWinShiftS.IsChecked == true;
             s.DefaultDelaySeconds = Delay10.IsChecked == true ? 10 : Delay5.IsChecked == true ? 5 : 3;
             s.IncludeCursor = IncludeCursor.IsChecked == true;
             s.ShowMagnifier = ShowMagnifier.IsChecked == true;
@@ -234,6 +238,8 @@ namespace ShotMark.Editor
                 foreach (uint mods in new[] { 0u, HotkeySetting.ModAlt, HotkeySetting.ModShift })
                     used[(mods, KeyMap.ToVirtualKey(Key.Snapshot))] = "Usar a tecla Print Screen";
             }
+            if (UseWinShiftS.IsChecked == true && PlatformServices.Current.CanTakeWinShiftS)
+                used[(HotkeySetting.ModWin | HotkeySetting.ModShift, KeyMap.ToVirtualKey(Key.S))] = "Usar Win+Shift+S";
             foreach (var (box, name) in HotkeyBoxes)
             {
                 var h = box.Hotkey;
@@ -252,7 +258,7 @@ namespace ShotMark.Editor
             HotkeyWarning.IsVisible = HotkeyWarning.Text != null;
         }
 
-        private void UsePrintScreen_Changed(object? sender, RoutedEventArgs e) => UpdateHotkeyWarning();
+        private void CaptureKey_Changed(object? sender, RoutedEventArgs e) => UpdateHotkeyWarning();
 
         private string? Validate(AppSettings s)
         {

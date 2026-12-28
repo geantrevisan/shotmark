@@ -94,7 +94,7 @@ dotnet publish src/ShotMark -c Release -r osx-arm64 --self-contained true -p:Pub
 ## Configurações (engrenagem no editor, Ctrl+, ou menu da bandeja)
 
 - **Geral**: iniciar com o sistema, iniciar na bandeja, abrir o editor ou só copiar e avisar após capturar, notificações.
-- **Captura**: tecla Print Screen, atraso padrão, incluir cursor, lupa, detecção inteligente.
+- **Captura**: tecla Print Screen, Win+Shift+S (Windows), atraso padrão, incluir cursor, lupa, detecção inteligente.
 - **Atalhos**: região, janela ativa, tela inteira, repetir última região, captura com atraso, copiar texto da tela — todos configuráveis.
 - **Saída**: pasta da biblioteca, padrão de nome ({data} {hora} {ano} {mes} {dia}), salvar imagem automaticamente, formato PNG/JPG/BMP, qualidade JPG.
 - **Editor**: cor, espessura e fonte iniciais.
@@ -113,6 +113,7 @@ dotnet publish src/ShotMark -c Release -r osx-arm64 --self-contained true -p:Pub
 
 - **Painel de Camadas** (à direita, como no Photoshop): cada anotação vira uma camada que pode ser mostrada/ocultada (olho), travada (cadeado), renomeada (F2 ou duplo clique), duplicada (Ctrl+D), reordenada (Ctrl+] / Ctrl+[) e excluída (Delete). Camadas ocultas não aparecem na exportação.
 - **Print Screen em qualquer programa**: o ShotMark assume a tecla mesmo que a Ferramenta de Captura do Windows ou outro app tenha registrado. Pode ser desligado no menu da bandeja ("Usar a tecla Print Screen").
+  - No Windows, **Win+Shift+S** também abre a seleção do ShotMark no lugar da Ferramenta de Captura (Configurações › Captura › *Usar Win+Shift+S*).
   - Print Screen: região/elemento · Alt+Print Screen: janela ativa · Shift+Print Screen: tela inteira
 - **Captura inteligente**: ao passar o mouse, o ShotMark detecta botões, painéis, campos e listas (UI Automation no Windows, AT-SPI no Linux, Acessibilidade no macOS). A **roda do mouse** (ou ↑/↓) alterna entre elemento menor → maior → janela → monitor.
 - Interface redesenhada: ícones vetoriais, tema escuro consistente, barras de rolagem e controles próprios.
@@ -147,7 +148,7 @@ O ShotMark fica na bandeja do sistema (ícone azul).
 
 | Ação | Atalho |
 |---|---|
-| Capturar região / elemento / janela | **Print Screen** ou **Ctrl+Shift+X** (ou clique no ícone da bandeja) |
+| Capturar região / elemento / janela | **Print Screen**, **Win+Shift+S** (só no Windows) ou **Ctrl+Shift+X** (ou clique no ícone da bandeja) |
 | Capturar janela ativa | **Alt+Print Screen** |
 | Capturar todas as telas | **Shift+Print Screen** |
 
@@ -160,7 +161,7 @@ Em **Configurações › Atalhos** dá para trocar o **Ctrl+Shift+X** e criar at
 - **Enter** captura o monitor inteiro, **Ctrl+A** captura todas as telas e **Esc** (ou o botão direito) cancela.
 - Uma lupa mostra os pixels e as coordenadas sob o cursor.
 
-> No Windows 11 a tecla Print Screen costuma estar reservada para a Ferramenta de Captura. Para liberá-la, desative *Configurações → Acessibilidade → Teclado → "Usar a tecla Print Screen para abrir a captura de tela"*, ou use **Ctrl+Shift+X**. Desativá-la também é preciso para capturar com Print Screen enquanto o programa em primeiro plano roda como administrador (Gerenciador de Tarefas, instaladores…): o Windows não deixa o ShotMark ver as teclas dele.
+> No Windows 11 a tecla Print Screen costuma estar reservada para a Ferramenta de Captura. Para liberá-la, desative *Configurações → Acessibilidade → Teclado → "Usar a tecla Print Screen para abrir a captura de tela"*, ou use **Ctrl+Shift+X**. Desativá-la também é preciso para capturar com Print Screen enquanto o programa em primeiro plano roda como administrador (Gerenciador de Tarefas, instaladores…): o Windows não deixa o ShotMark ver as teclas dele. Pelo mesmo motivo, o Win+Shift+S abre a Ferramenta de Captura nessa situação.
 
 **No editor**
 
@@ -214,13 +215,13 @@ Para gerar um PNG/JPG final, use **Exportar** ou **Copiar**.
 
 ## Gerar o instalador
 
-- **Windows (local):** `build-installer.cmd 1.3.0` gera em `dist\` o ZIP portátil, o `SHA256SUMS.txt` e, se o [Inno Setup 6](https://jrsoftware.org/isinfo.php) estiver instalado (`winget install JRSoftware.InnoSetup`), o `ShotMark-Setup-1.3.0.exe`.
-- **Linux / macOS (local):** `./build-unix.sh 1.3.0 linux-x64` gera `dist/ShotMark-1.3.0-linux-x64.tar.gz`; `./build-unix.sh 1.3.0 osx-arm64` (rodando num Mac) gera `dist/ShotMark-1.3.0-macos-arm64.zip` com o `ShotMark.app`. Com `CODESIGN_IDENTITY="nome do certificado"`, o app é assinado com ele em vez da assinatura ad-hoc, e as permissões do macOS sobrevivem às atualizações.
+- **Windows (local):** `build-installer.cmd 1.4.0` gera em `dist\` o ZIP portátil, o `SHA256SUMS.txt` e, se o [Inno Setup 6](https://jrsoftware.org/isinfo.php) estiver instalado (`winget install JRSoftware.InnoSetup`), o `ShotMark-Setup-1.4.0.exe`.
+- **Linux / macOS (local):** `./build-unix.sh 1.4.0 linux-x64` gera `dist/ShotMark-1.4.0-linux-x64.tar.gz`; `./build-unix.sh 1.4.0 osx-arm64` (rodando num Mac) gera `dist/ShotMark-1.4.0-macos-arm64.zip` com o `ShotMark.app`. Com `CODESIGN_IDENTITY="nome do certificado"`, o app é assinado com ele em vez da assinatura ad-hoc, e as permissões do macOS sobrevivem às atualizações.
 - **GitHub (automático):** ao enviar uma tag de versão, o GitHub Actions compila nos três sistemas, gera o instalador do Windows, os pacotes de Linux (x64 e arm64) e macOS (Apple Silicon e Intel) e os checksums, e publica a release:
 
 ```
-git tag v1.3.0
-git push origin v1.3.0
+git tag v1.4.0
+git push origin v1.4.0
 ```
 
 Antes de criar a tag, escreva a seção da versão no [`CHANGELOG.md`](CHANGELOG.md): ela vira o texto da release no GitHub, aparece na janela de atualização e no botão **Novidades** do app.

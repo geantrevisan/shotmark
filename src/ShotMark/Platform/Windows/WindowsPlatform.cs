@@ -306,15 +306,18 @@ namespace ShotMark.Platform.Windows
 
         public IHotkeyBackend CreateHotkeys() => new WindowsHotkeys();
 
-        public IDisposable? HookPrintScreen(Action<PrintScreenAction> onPress)
+        public bool CanTakeWinShiftS => true;
+
+        public IDisposable? HookCaptureKeys(Action<PrintScreenAction> onPress, bool printScreen, bool winShiftS)
         {
+            if (!printScreen && !winShiftS) return null;
             try
             {
-                return new PrintScreenHook(onPress);
+                return new CaptureKeyHook(onPress, printScreen, winShiftS);
             }
             catch (Exception ex)
             {
-                Log.Error("Não foi possível usar a tecla Print Screen", ex);
+                Log.Error("Não foi possível assumir as teclas de captura", ex);
                 return null;
             }
         }

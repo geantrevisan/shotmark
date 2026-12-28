@@ -8,6 +8,11 @@
   Formato: "## x.y.z — data", seguido de seções "### …" e itens "- …".
 -->
 
+## 1.4.0 — 28/12/2026
+
+### Novidades
+- **Win+Shift+S abre o ShotMark:** no Windows, o atalho da Ferramenta de Captura agora abre a seleção do ShotMark. Para devolvê-lo ao Windows, desligue **Usar Win+Shift+S** em Configurações › Captura. Com um programa aberto como administrador na frente, o atalho continua sendo do Windows.
+
 ## 1.3.0 — 28/12/2026
 
 ### Novidades
