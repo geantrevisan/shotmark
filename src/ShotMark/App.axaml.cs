@@ -1350,6 +1350,7 @@ namespace ShotMark
             {
                 Log.Error("Finalizar gravação ao sair", ex);
             }
+            _finishing.Clear();
         }
 
         private static async void ShowError(string title, Exception ex)
