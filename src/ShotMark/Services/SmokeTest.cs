@@ -610,6 +610,28 @@ namespace ShotMark.Services
                 // Next to it, a second mosaic must not take its colours from what the first one hides.
                 var beside = new PixelateAnnotation { X1 = px.Right, Y1 = px.Y, X2 = px.Right + 80, Y2 = px.Bottom, Seed = 9 };
                 expect(Same(cover(), beside) && Same(beside, cover()), $"{name}: o mosaico vizinho usa os dados");
+                foreach (double zoom in new[] { 1.5, 2, 3.7 })
+                {
+                    var odd = new MagnifyAnnotation { X1 = 380, Y1 = 290, X2 = 451, Y2 = 354, Zoom = zoom };
+                    expect(Same(cover(), odd) && Same(odd, cover()), $"{name}: a borda aparece na lupa de {zoom}×");
+                }
+                if (!cover().AlwaysOpaque) continue;
+                foreach (double scale in new[] { 0.13, 0.5, 0.9, 1.3, 2, 8 })
+                {
+                    byte[] Scaled(Bitmap source)
+                    {
+                        source = ImageUtil.Crop(source, new PixelRect(330, 270, 250, 150)); // small: 8× is a lot of pixels
+                        var size = new PixelSize((int)(source.PixelSize.Width * scale), (int)(source.PixelSize.Height * scale));
+                        double sx = (double)size.Width / source.PixelSize.Width, sy = (double)size.Height / source.PixelSize.Height;
+                        var canvas = new EditorCanvas();
+                        var doc = new CaptureDocument(source) { Annotations = { cover() } };
+                        doc.Annotations[0].Offset(-330, -270);
+                        canvas.SetDocument(doc);
+                        canvas.TransformImage(i => ImageUtil.Resize(i, size.Width, size.Height), p => new Point(p.X * sx, p.Y * sy), scale);
+                        return ImageUtil.ToBgra(ImageUtil.Flatten(doc.Image, doc.Annotations));
+                    }
+                    expect(Scaled(image).AsSpan().SequenceEqual(Scaled(changed)), $"{name}: redimensionar para {scale:P0} descobre a borda");
+                }
             }
 
             // Every partly covered pixel is painted, and with one flat colour.

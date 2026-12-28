@@ -243,8 +243,13 @@ namespace ShotMark.Services
 
             LibraryIndex.Set(open, "nota fiscal");
             LibraryIndex.Set(hidden, "senha secreta");
+            string cropped = Path.Combine(Library.Folder, "recortado.smk");
+            DocumentStore.Save(new CaptureDocument(doc.Image) { CreatedUtc = DateTime.UtcNow.AddMinutes(-5) }, cropped); // saved again long after
+            LibraryIndex.Set(cropped, "outra secreta");
             LibraryIndex.Version = 1;
             TextIndexer.Upgrade();
+            expect(!LibraryIndex.Has(cropped), "Índice: o texto de uma captura alterada depois deveria ser lido de novo");
+            File.Delete(cropped);
             expect(LibraryIndex.Get(open) == "nota fiscal" && !LibraryIndex.Has(hidden), "Índice: só o texto de capturas com algo oculto deveria sair");
             string json = File.ReadAllText(Path.Combine(Library.Folder, "index.json"));
             expect(!json.Contains("secreta") && LibraryIndex.Version == LibraryIndex.CurrentVersion, "Índice: o texto oculto continuou no arquivo");

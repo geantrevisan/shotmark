@@ -477,7 +477,7 @@ namespace ShotMark.Editor
             }
             try
             {
-                var now = ExportTempPng();
+                var now = ExportTempPng(applyCrop: false);
                 if (now != null && !SamePath(now, path)) PutFileOnClipboard(now);
             }
             catch (Exception ex)

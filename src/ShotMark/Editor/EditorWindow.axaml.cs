@@ -163,12 +163,6 @@ namespace ShotMark.Editor
 
             UpdateUi();
             ToolHint.Text = ToolHints[EditorTool.Arrow];
-            if (!PlatformServices.Current.SupportsGlobalHotkeys)
-            {
-                EmptyHintBefore.Text = "Clique em ";
-                EmptyHintKey.Text = "Nova captura";
-                EmptyHintAfter.Text = " ou use um atalho do sistema (veja Configurações › Atalhos),";
-            }
             ApplySettings();
         }
 
@@ -203,6 +197,12 @@ namespace ShotMark.Editor
         /// <summary>The global hotkeys are the user's choice (most start empty): show the ones really in use.</summary>
         private void ShowHotkeyHints(AppSettings s)
         {
+            bool system = !PlatformServices.Current.SupportsGlobalHotkeys;
+            bool none = system || (!s.UsePrintScreenKey && s.RegionHotkey.IsEmpty);
+            EmptyHintBefore.Text = none ? "Clique em " : "Aperte ";
+            EmptyHintKey.Text = none ? "Nova captura" : s.UsePrintScreenKey ? "Print Screen" : s.RegionHotkey.ToString().Replace(" + ", "+");
+            EmptyHintAfter.Text = system ? " ou use um atalho do sistema (veja Configurações › Atalhos)," : none ? "," : " em qualquer programa,";
+
             string key = !s.FullScreenHotkey.IsEmpty ? s.FullScreenHotkey.ToString().Replace(" + ", "+")
                 : s.UsePrintScreenKey ? "Shift+Print Screen" : "";
             ToolTip.SetTip(CaptureFullButton, "Capturar todas as telas" + (key.Length > 0 ? $"  ({key})" : ""));
@@ -787,9 +787,10 @@ namespace ShotMark.Editor
         private void CopyImage_Click(object? sender, RoutedEventArgs e) => CopyToClipboard();
 
         /// <summary>Writes the annotated image to a temp PNG and returns its path.</summary>
-        private string? ExportTempPng()
+        /// <param name="applyCrop">False when the user did not ask for it now: a crop still being adjusted is left alone.</param>
+        private string? ExportTempPng(bool applyCrop = true)
         {
-            var img = FinishedImage();
+            var img = applyCrop ? FinishedImage() : Flattened();
             if (img == null || _doc == null) return null;
             string dir = TempFolder.Root;
             string name = string.Concat(_doc.DisplayName.Split(Path.GetInvalidFileNameChars()));
@@ -1554,7 +1555,9 @@ namespace ShotMark.Editor
             Cursor = new Cursor(StandardCursorType.Wait);
             try
             {
-                var image = Redaction.VisibleImage(doc.Image, doc.Annotations); // never what the user has hidden
+                var source = doc.Image;
+                string covers = Redaction.Key(doc.Annotations);
+                var image = Redaction.VisibleImage(source, doc.Annotations); // never what the user has hidden
                 string text = await Task.Run(() => PlatformServices.Current.RecognizeTextAsync(image));
                 Cursor = Cursor.Default;
                 if (string.IsNullOrWhiteSpace(text))
@@ -1564,7 +1567,9 @@ namespace ShotMark.Editor
                 }
                 ImageClipboard.Cancel(); // the text stays: neither a copy on its way nor later edits replace it
                 await TextClipboard.SetAsync(this, text);
-                if (doc.FilePath != null) LibraryIndex.Set(doc.FilePath, text);
+                // Not when something was hidden or cropped while the text was being read: it may be in there.
+                if (doc.FilePath != null && ReferenceEquals(source, doc.Image) && covers == Redaction.Key(doc.Annotations))
+                    LibraryIndex.Set(doc.FilePath, text);
                 SetStatus("Texto reconhecido copiado para a área de transferência.");
                 await TextInputDialog.ShowAsync(this, "Texto reconhecido", text, readOnly: true);
             }
