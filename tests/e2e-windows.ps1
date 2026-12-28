@@ -57,7 +57,7 @@ public static class Ui {
 }
 '@
 [Ui]::SetProcessDPIAware() | Out-Null
-$PRINT = 0x2C; $ESC = 0x1B; $ENTER = 0x0D; $CTRL = 0x11; $SHIFT = 0x10; $ALT = 0x12; $X = 0x58; $C = 0x43; $S = 0x53
+$PRINT = 0x2C; $ESC = 0x1B; $ENTER = 0x0D; $CTRL = 0x11; $SHIFT = 0x10; $ALT = 0x12; $X = 0x58; $C = 0x43; $S = 0x53; $T = 0x54; $V = 0x56; $G = 0x47
 $screen = [System.Windows.Forms.SystemInformation]::VirtualScreen
 $script:failures = @()
 function Check([bool]$ok, [string]$what) {
@@ -86,6 +86,7 @@ $target = Start-Process pwsh -PassThru -WindowStyle Hidden -ArgumentList '-NoPro
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 `$f = New-Object System.Windows.Forms.Form; `$f.Text = 'Alvo'; `$f.StartPosition = 'Manual'; `$f.Location = '100,100'; `$f.Size = '600,450'; `$f.FormBorderStyle = 'None'; `$f.BackColor = 'White'
 `$i = 0; foreach (`$c in 'Red','Lime','Blue','Yellow') { `$p = New-Object System.Windows.Forms.Panel; `$p.BackColor = `$c; `$p.SetBounds(20 + 210 * (`$i % 2), 20 + 160 * [Math]::Floor(`$i / 2), 210, 160); `$f.Controls.Add(`$p); `$i++ }
+`$l = New-Object System.Windows.Forms.Label; `$l.Text = 'TESTE 123'; `$l.Font = New-Object System.Drawing.Font('Arial', 18); `$l.SetBounds(445, 30, 150, 50); `$f.Controls.Add(`$l)
 [System.Windows.Forms.Application]::Run(`$f)
 "@
 Start-Sleep 4
@@ -152,6 +153,42 @@ try {
   [Ui]::PostMessage($e.Handle, 0x10, 0, 0) | Out-Null
   Check (Wait { (Editors).Count -eq 0 }) 'o editor fecha e o app continua na bandeja'
   Check (-not $script:app.HasExited) 'o app continua aberto'
+
+  # Text straight from the screen (only where Windows has an OCR language).
+  $ocr = & powershell -NoProfile -Command '[Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime]::AvailableRecognizerLanguages.Count'
+  Write-Host "idiomas de OCR: $ocr"
+  if ([int]$ocr -gt 0) {
+    [System.Windows.Forms.Clipboard]::Clear()
+    [Ui]::Press($PRINT); Wait { (Overlays).Count -eq 1 } | Out-Null; Start-Sleep -Milliseconds 400
+    [Ui]::Drag(542, 112, 690, 200); Start-Sleep -Milliseconds 400; [Ui]::Press($T)
+    Check (Wait { [System.Windows.Forms.Clipboard]::GetText() -match 'TESTE' } 15000) "Texto copia o texto da tela ('$([System.Windows.Forms.Clipboard]::GetText())')"
+    Start-Sleep 1; Shot '08-texto'
+  }
+
+  # A real recording, stopped with Print Screen.
+  function LogCount([string]$text) { @(Select-String -Path $log -Pattern $text -SimpleMatch).Count }
+  foreach ($kind in @(@{ Key = $V; Ext = 'mp4' }, @{ Key = $G; Ext = 'gif' })) {
+    $started = LogCount 'Gravação iniciada'; $ended = LogCount 'Gravação concluída'
+    [Ui]::Press($PRINT); Wait { (Overlays).Count -eq 1 } | Out-Null; Start-Sleep -Milliseconds 400
+    Select-Area; [Ui]::Press($kind.Key)
+    $ok = Wait { (LogCount 'Gravação iniciada') -gt $started } 15000
+    Check $ok "a gravação em $($kind.Ext) começa"
+    if (-not $ok) { continue }
+    foreach ($n in 1..16) { [Ui]::SetCursorPos(150 + 20 * $n, 200 + 8 * $n) | Out-Null; Start-Sleep -Milliseconds 250 }
+    Shot "09-gravando-$($kind.Ext)"
+    [Ui]::Press($PRINT)
+    Check (Wait { (LogCount 'Gravação concluída') -gt $ended } 20000) "Print Screen termina a gravação em $($kind.Ext)"
+    $rec = Get-ChildItem "$([Environment]::GetFolderPath('MyPictures'))\ShotMark\Gravações" -Filter "*.$($kind.Ext)" | Sort-Object LastWriteTime | Select-Object -Last 1
+    if ($rec) { Copy-Item $rec.FullName "$Out\gravacao.$($kind.Ext)" }
+    if ($kind.Ext -eq 'mp4' -and $rec) {
+      $item = (New-Object -ComObject Shell.Application).Namespace($rec.DirectoryName).ParseName($rec.Name)
+      $secs = [double]$item.ExtendedProperty('System.Media.Duration') / 1e7
+      Check ($secs -gt 3 -and $secs -lt 7) ("duração do vídeo ({0:0.0} s, {1:0} KB)" -f $secs, ($rec.Length / 1KB))
+    }
+    elseif ($rec) { Check ($rec.Length -gt 500) "GIF gravado ($($rec.Length) bytes)" }
+    Start-Sleep 1
+  }
+  Shot '10-depois-da-gravacao'
 
   # Speed and leaks over many captures.
   $times = @(); $gdi0 = 0; $mem0 = 0
