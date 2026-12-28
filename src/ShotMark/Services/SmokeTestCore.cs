@@ -67,6 +67,12 @@ namespace ShotMark.Services
             AppSettings.Parse("""{ "LastRegion": null, "SkippedUpdateVersion": null }""", out problems);
             expect(problems.Count == 0, "Configurações: null é válido nas opções que o aceitam");
 
+            // Win+Shift+S: on by default, except for who had already given it to another action.
+            expect(AppSettings.Parse("{ \"RecordFps\": 12 }", out _).UseWinShiftS, "Configurações: Win+Shift+S deveria vir ligado");
+            const string ocrOnWinShiftS = "\"OcrHotkey\": { \"Modifiers\": 12, \"Key\": 83 }";
+            expect(!AppSettings.Parse("{ " + ocrOnWinShiftS + " }", out _).UseWinShiftS, "Configurações: o Win+Shift+S escolhido para outra ação deveria ser mantido");
+            expect(AppSettings.Parse("{ \"UseWinShiftS\": true, " + ocrOnWinShiftS + " }", out _).UseWinShiftS, "Configurações: a opção gravada deveria valer");
+
             // A file that could only be read later: what changed in this session wins.
             var session = new AppSettings { RecordFps = 30 };
             session.MergeFrom(new AppSettings { RecordFps = 5, JpegQuality = 50 }, new AppSettings());
