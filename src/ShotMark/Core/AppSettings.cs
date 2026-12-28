@@ -71,6 +71,9 @@ namespace ShotMark.Core
         public HotkeySetting RepeatHotkey { get; set; } = new HotkeySetting();
         public HotkeySetting DelayedHotkey { get; set; } = new HotkeySetting();
 
+        /// <summary>Copies the text of an area of the screen (OCR). None until the user picks one.</summary>
+        public HotkeySetting OcrHotkey { get; set; } = new HotkeySetting();
+
         // ---- Saída ----
         public string LibraryFolder { get; set; } = DefaultLibraryFolder;
         public bool AutoExport { get; set; }

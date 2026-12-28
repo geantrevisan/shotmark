@@ -409,6 +409,7 @@ namespace ShotMark.Services
             Step("ocultação de dados", () => CheckRedaction(baseImage, Expect));
             Step("gestos do editor", () => CheckEditorGestures(baseImage, Expect, Out));
             await StepAsync("configurações mescladas, atualização e OCR em faixas", () => TestSettingsAndUpdates(Expect, Out("update")));
+            await StepAsync("captura", () => CaptureSmoke.RunAsync(baseImage, Expect));
 
             // ---- optional sample from the Windows version ---------------------------------
             string? sample = samplePath ?? (File.Exists(Out("sample.smk")) ? Out("sample.smk") : null);

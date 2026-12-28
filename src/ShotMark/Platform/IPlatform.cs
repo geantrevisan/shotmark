@@ -30,6 +30,8 @@ namespace ShotMark.Platform
         ClickThrough = 2,
         /// <summary>The window does not show up in screenshots/recordings (where the OS supports it).</summary>
         ExcludeFromCapture = 4,
+        /// <summary>A click does not give the window the keyboard focus (X11 only; see UI.NoFocus for Windows).</summary>
+        NoFocus = 8,
     }
 
     /// <summary>Global hotkeys. Modifiers are Win32 MOD_* flags and keys are Win32 virtual-key codes (see Core.KeyMap).</summary>

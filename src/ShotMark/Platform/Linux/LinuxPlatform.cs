@@ -295,6 +295,7 @@ namespace ShotMark.Platform.Linux
                 if (_x == null || xid == 0) return;
                 _x.SetClickThrough(xid, (traits & WindowTraits.ClickThrough) != 0);
                 if ((traits & WindowTraits.DarkTitleBar) != 0) _x.SetDarkVariant(xid);
+                if ((traits & WindowTraits.NoFocus) != 0) _x.RefuseFocus(xid);
                 // ExcludeFromCapture: X11 has no way to hide a window from XGetImage; callers keep such windows out of the captured area.
             }
             catch (Exception ex)
