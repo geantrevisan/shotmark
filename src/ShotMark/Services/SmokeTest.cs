@@ -587,6 +587,14 @@ namespace ShotMark.Services
                 ImageUtil.ToBgra(ImageUtil.Flatten(image, AnnotationSerializer.Clone(layers.ToList()))).AsSpan()
                     .SequenceEqual(ImageUtil.ToBgra(ImageUtil.Flatten(changed, AnnotationSerializer.Clone(layers.ToList()))));
 
+            Bitmap Alone(Bitmap source)
+            {
+                var clear = new byte[w * h * 4];
+                var inside = ImageUtil.ToBgra(source, px);
+                for (int y = 0; y < px.Height; y++) Array.Copy(inside, y * px.Width * 4, clear, ((px.Y + y) * w + px.X) * 4, px.Width * 4);
+                return ImageUtil.FromBgra(clear, w, h);
+            }
+
             var covers = new Func<Annotation>[]
             {
                 () => Over(new RedactAnnotation { Opacity = 0.2, ColorHex = "#40FF0000" }),
@@ -615,6 +623,11 @@ namespace ShotMark.Services
                     var odd = new MagnifyAnnotation { X1 = 380, Y1 = 290, X2 = 451, Y2 = 354, Zoom = zoom };
                     expect(Same(cover(), odd) && Same(odd, cover()), $"{name}: a borda aparece na lupa de {zoom}×");
                 }
+                // Transparent around the area (a shadow, rounded corners): the hidden pixels must not show through there.
+                var clear = new MagnifyAnnotation { X1 = 380, Y1 = 290, X2 = 451, Y2 = 354, Zoom = 1.5 };
+                expect(ImageUtil.ToBgra(ImageUtil.Flatten(Alone(image), new[] { cover(), clear })).AsSpan()
+                        .SequenceEqual(ImageUtil.ToBgra(ImageUtil.Flatten(Alone(changed), new[] { cover(), clear }))),
+                    $"{name}: os dados aparecem na lupa sobre uma imagem transparente");
                 if (!cover().AlwaysOpaque) continue;
                 foreach (double scale in new[] { 0.13, 0.5, 0.9, 1.3, 2, 8 })
                 {

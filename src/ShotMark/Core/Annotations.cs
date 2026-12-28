@@ -48,15 +48,19 @@ namespace ShotMark.Core
         /// <param name="shown">The part of the image the lens shows.</param>
         internal void DrawUnderLens(DrawingContext dc, MagnifyAnnotation lens, Rect shown)
         {
-            dc.DrawImage(BaseImage, ImageRect);
             // Enlarging blends neighbouring pixels: what is hidden must be gone from the image before that, or a line
-            // of it would show around the layer that hides it.
+            // of it would show around the layer that hides it. The image itself is then not drawn: it would show
+            // through where it is transparent.
             var covers = Layers.Where(a => a.GetCover() is Rect r && r.Intersects(shown)).ToList();
             var area = Geo.ToPixelRect(shown.Inflate(2).Intersect(ImageRect));
             if (covers.Count > 0 && area.Width > 0 && area.Height > 0)
             {
                 using var covered = RenderWith(covers, area);
                 dc.DrawImage(covered, Geo.ToRect(area));
+            }
+            else
+            {
+                dc.DrawImage(BaseImage, ImageRect);
             }
             bool below = true;
             foreach (var a in Layers)
