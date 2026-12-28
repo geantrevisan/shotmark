@@ -408,6 +408,7 @@ namespace ShotMark.Services
             await StepAsync("núcleo e arquivos", () => SmokeTestCore.RunAsync(Out("nucleo"), Expect));
             Step("ocultação de dados", () => CheckRedaction(baseImage, Expect));
             Step("gestos do editor", () => CheckEditorGestures(baseImage, Expect, Out));
+            await StepAsync("configurações mescladas, atualização e OCR em faixas", () => TestSettingsAndUpdates(Expect, Out("update")));
 
             // ---- optional sample from the Windows version ---------------------------------
             string? sample = samplePath ?? (File.Exists(Out("sample.smk")) ? Out("sample.smk") : null);
@@ -1111,5 +1112,120 @@ namespace ShotMark.Services
   { ""type"": ""magnify"", ""zoom"": 2, ""x1"": 600, ""y1"": 200, ""x2"": 700, ""y2"": 300, ""colorHex"": ""#FFE53935"", ""thickness"": 4, ""visible"": true, ""locked"": false, ""name"": null, ""opacity"": 1, ""dashed"": false },
   { ""type"": ""stamp"", ""x"": 360, ""y"": 240, ""size"": 44, ""kind"": ""star"", ""colorHex"": ""#FFE53935"", ""thickness"": 4, ""visible"": true, ""locked"": false, ""name"": null, ""opacity"": 1, ""dashed"": false }
 ]";
+
+        private static async Task TestSettingsAndUpdates(Action<bool, string> expect, string dir)
+        {
+            // Configurações was open while the rest of the app saved other things.
+            var opened = new AppSettings { JpegQuality = 80 };
+            var edited = opened.Clone();
+            edited.JpegQuality = 70;
+            edited.WindowHotkey = new HotkeySetting(HotkeySetting.ModAlt, 0x57);
+            var current = opened.Clone();
+            current.LastSeenVersion = "1.2.3";
+            current.LastRegion = new[] { 1, 2, 3, 4 };
+            current.UsePrintScreenKey = false;
+            var merged = current.WithChanges(opened, edited);
+            expect(merged.JpegQuality == 70 && merged.WindowHotkey.Key == 0x57, "WithChanges: o que mudou na janela se perdeu");
+            expect(merged.LastSeenVersion == "1.2.3" && merged.LastRegion?[3] == 4 && !merged.UsePrintScreenKey, "WithChanges: o que foi salvo enquanto isso se perdeu");
+            var fresh = new AppSettings();
+            expect(!fresh.RegionHotkey.IsEmpty && fresh.WindowHotkey.IsEmpty && fresh.FullScreenHotkey.IsEmpty
+                   && fresh.RepeatHotkey.IsEmpty && fresh.DelayedHotkey.IsEmpty, "Atalhos padrão: só o da região");
+
+            // OCR tiles: every pixel belongs to exactly one tile, which also sees it.
+            foreach (var size in new[] { new PixelSize(800, 600), new PixelSize(1200, 25000), new PixelSize(11520, 2160), new PixelSize(10001, 10001), new PixelSize(300, 32000) })
+            {
+                foreach (int limit in new[] { 2600, 10000 })
+                {
+                    var tiles = OcrTiles.Split(size, limit);
+                    expect(tiles.All(t => t.Area.Width <= limit && t.Area.Height <= limit && new PixelRect(size).Contains(t.Area) && t.Area.Contains(t.Own)), $"OcrTiles {size}: faixa fora do limite");
+                    expect(tiles.Sum(t => (long)t.Own.Width * t.Own.Height) == (long)size.Width * size.Height
+                           && !tiles.Any(t => tiles.Any(o => o != t && o.Own.Intersects(t.Own))), $"OcrTiles {size}: partes repetidas ou faltando");
+                }
+            }
+            expect(OcrTiles.Split(new PixelSize(1200, 25000), 10000).Count == 7, "OcrTiles: número de faixas");
+
+            // Checksum list and clean-up of old downloads.
+            string hash = new string('a', 64);
+            expect(UpdateService.FindChecksum($"\uFEFF{hash}  um.zip\r\n{hash.Replace('a', 'b')} *dois.zip\r\n", "DOIS.zip")?[0] == 'b', "FindChecksum: arquivo da lista");
+            expect(UpdateService.FindChecksum($"{hash}  outro-um.zip\n", "um.zip") == null, "FindChecksum: nome parecido não serve");
+
+            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+            foreach (var name in new[] { "1.2.0", "1.2.1", "1.3.0", "outra" }) Directory.CreateDirectory(Path.Combine(dir, "baixados", name));
+            UpdateService.CleanUp(Path.Combine(dir, "baixados"), new Version(1, 2, 1));
+            expect(string.Join(",", Directory.GetDirectories(Path.Combine(dir, "baixados")).Select(Path.GetFileName).OrderBy(n => n)) == "1.3.0,outra", "CleanUp: pastas erradas");
+
+            // File swap: all or nothing.
+            string source = Path.Combine(dir, "novo"), target = Path.Combine(dir, "app"), exe = UpdateInstaller.PackageExe;
+            Directory.CreateDirectory(Path.Combine(source, "sub"));
+            Directory.CreateDirectory(target);
+            void Write(string folder, string name, string text) => File.WriteAllText(Path.Combine(folder, name), text);
+            string Read(string name) => File.Exists(Path.Combine(target, name)) ? File.ReadAllText(Path.Combine(target, name)) : "(não existe)";
+            Write(source, exe, "2"); Write(source, "leia.txt", "2"); Write(source, Path.Combine("sub", "dado"), "2");
+            Write(target, "meu-" + exe, "1"); Write(target, "do-usuario.txt", "1");
+            UpdateInstaller.Swap(source, target, "meu-" + exe);
+            expect(Read("meu-" + exe) == "2" && Read("leia.txt") == "2" && Read(Path.Combine("sub", "dado")) == "2" && Read("do-usuario.txt") == "1", "Swap: arquivos trocados");
+            expect(Directory.GetFiles(target, "*", SearchOption.AllDirectories).Length == 4, "Swap: sobraram arquivos temporários");
+            Write(source, exe, "3"); Write(source, "leia.txt", "3"); Write(source, "extra.txt", "3");
+            File.Delete(Path.Combine(target, "sub", "dado"));
+            Directory.CreateDirectory(Path.Combine(target, "sub", "dado", "x")); // a folder in the way: this file cannot be put in place
+            bool failed = false;
+            try { UpdateInstaller.Swap(source, target, "meu-" + exe); }
+            catch (Exception) { failed = true; }
+            expect(failed && Read("meu-" + exe) == "2" && Read("leia.txt") == "2" && Read("extra.txt") == "(não existe)", "Swap: a falha não devolveu a versão anterior");
+            expect(Directory.GetFiles(target, "*", SearchOption.AllDirectories).Length == 3, "Swap: a falha deixou arquivos temporários");
+
+            // Downloads, from a small web server on this computer.
+            var payload = new byte[300_000];
+            new Random(1).NextBytes(payload);
+            string sha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(payload)).ToLowerInvariant();
+            using var server = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+            server.Start();
+            string root = $"http://127.0.0.1:{((System.Net.IPEndPoint)server.LocalEndpoint).Port}/";
+            _ = Task.Run(async () =>
+            {
+                while (true)
+                {
+                    var client = await server.AcceptTcpClientAsync();
+                    _ = Task.Run(async () =>
+                    {
+                        using (client)
+                        {
+                            var stream = client.GetStream();
+                            string path = (await new StreamReader(stream).ReadLineAsync() ?? "").Split(' ')[1].Trim('/');
+                            byte[] body = path == "sums" ? System.Text.Encoding.ASCII.GetBytes($"{sha}  bom.bin\n{sha}  parado.bin\n{hash}  ruim.bin\n") : payload;
+                            await stream.WriteAsync(System.Text.Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n"));
+                            await stream.WriteAsync(path == "parado.bin" ? body.AsMemory(0, 1000) : body);
+                            await Task.Delay(path == "parado.bin" ? 5000 : 100);
+                        }
+                    });
+                }
+            });
+            async Task<string> Download(string name, bool sums = true)
+            {
+                var info = new UpdateInfo(new Version(0, 0, 1), "v0.0.1", "", "") { AssetName = name, AssetUrl = root + name, AssetSize = payload.Length, ChecksumsUrl = sums ? root + "sums" : null };
+                try { return "ok " + await UpdateService.DownloadAsync(info, null, default); }
+                catch (Exception ex) { return ex.GetType().Name; }
+            }
+            var normal = UpdateService.StallTimeout;
+            UpdateService.StallTimeout = TimeSpan.FromSeconds(1);
+            try
+            {
+                string good = await Download("bom.bin");
+                expect(good.StartsWith("ok ") && File.ReadAllBytes(good[3..]).AsSpan().SequenceEqual(payload), "Download: " + good);
+                expect(await Download("ruim.bin") == nameof(InvalidDataException), "Download: hash errado aceito");
+                expect(await Download("ausente.bin") == nameof(InvalidDataException), "Download: arquivo fora da lista aceito");
+                expect(await Download("bom.bin", sums: false) == nameof(InvalidDataException), "Download: release sem checksums aceita");
+                expect(await Download("parado.bin") == nameof(TimeoutException), "Download: conexão parada não foi percebida");
+                if (good.StartsWith("ok "))
+                {
+                    expect(Directory.GetFiles(Path.GetDirectoryName(good[3..])!).Length == 1, "Download: sobraram arquivos parciais");
+                    Directory.Delete(Path.GetDirectoryName(good[3..])!, recursive: true);
+                }
+            }
+            finally
+            {
+                UpdateService.StallTimeout = normal;
+            }
+        }
     }
 }

@@ -101,7 +101,7 @@ dotnet publish src/ShotMark -c Release -r osx-arm64 --self-contained true -p:Pub
 
 ## Recursos avançados
 
-- Captura com atraso (3/5/10 s, com contagem regressiva) e **repetir última região** (Ctrl+Shift+R).
+- Captura com atraso (3/5/10 s, com contagem regressiva) e **repetir última região** (menu da seta ao lado de *Tela inteira*, ou um atalho escolhido em Configurações › Atalhos).
 - **Conta-gotas**: na seleção, a lupa mostra o #HEX do pixel; tecla **C** copia a cor.
 - **Fixar na tela** (Ctrl+T): a imagem flutua por cima de tudo; arraste, roda = zoom, duplo clique/Esc fecha.
 - **Alças de redimensionar** em setas, linhas, retângulos, elipses, pixelização, desfoque e holofote.
@@ -145,9 +145,11 @@ O ShotMark fica na bandeja do sistema (ícone azul).
 
 | Ação | Atalho |
 |---|---|
-| Capturar região / elemento / janela | **Print Screen**, **Ctrl+Shift+X** ou **Ctrl+Alt+S** (ou clique no ícone da bandeja) |
+| Capturar região / elemento / janela | **Print Screen** ou **Ctrl+Shift+X** (ou clique no ícone da bandeja) |
 | Capturar janela ativa | **Alt+Print Screen** |
-| Capturar todas as telas | **Shift+Print Screen** ou **Ctrl+Shift+F** |
+| Capturar todas as telas | **Shift+Print Screen** |
+
+Em **Configurações › Atalhos** dá para trocar o **Ctrl+Shift+X** e criar atalhos próprios para janela ativa, tela inteira, repetir última região e captura com atraso. Numa instalação nova eles vêm vazios, para não tomar teclas de outros programas (o Ctrl+Shift+F, por exemplo, é a busca global do VS Code).
 
 **Na sobreposição de captura**
 - Arraste para selecionar uma região.
@@ -155,7 +157,7 @@ O ShotMark fica na bandeja do sistema (ícone azul).
 - **Enter** captura o monitor inteiro, **Ctrl+A** captura todas as telas e **Esc** (ou o botão direito) cancela.
 - Uma lupa mostra os pixels e as coordenadas sob o cursor.
 
-> No Windows 11 a tecla Print Screen costuma estar reservada para a Ferramenta de Captura. Para liberá-la, desative *Configurações → Acessibilidade → Teclado → "Usar a tecla Print Screen para abrir a captura de tela"*, ou use **Ctrl+Shift+X**.
+> No Windows 11 a tecla Print Screen costuma estar reservada para a Ferramenta de Captura. Para liberá-la, desative *Configurações → Acessibilidade → Teclado → "Usar a tecla Print Screen para abrir a captura de tela"*, ou use **Ctrl+Shift+X**. Desativá-la também é preciso para capturar com Print Screen enquanto o programa em primeiro plano roda como administrador (Gerenciador de Tarefas, instaladores…): o Windows não deixa o ShotMark ver as teclas dele.
 
 **No editor**
 
@@ -222,10 +224,10 @@ O script do instalador fica em `installer/ShotMark.iss` e os workflows em `.gith
 
 Uma vez por dia (e em **Configurações › Sobre › Verificar agora** ou no menu da bandeja), o ShotMark consulta a última release de `github.com/geantrevisan/shotmark`. Se a tag for mais nova que a versão em uso, ele avisa pela bandeja e mostra as notas da release.
 
-- **Instalado pelo Setup:** baixa o `ShotMark-Setup-x.y.z.exe`, roda em modo silencioso (mesma pasta e mesmo modo de instalação) e o instalador reabre o ShotMark.
-- **Versão portátil (ZIP):** baixa o ZIP e troca os arquivos depois que o ShotMark fecha, reabrindo em seguida.
-- **Linux e macOS:** baixa o pacote da sua arquitetura e troca o executável (ou o `ShotMark.app`) depois que o ShotMark fecha, reabrindo em seguida.
-- O download é conferido com o `SHA256SUMS.txt` da release. Rascunhos e pré-releases são ignorados.
+- **Instalado pelo Setup:** baixa o `ShotMark-Setup-x.y.z.exe`, roda em modo silencioso (mesma pasta e mesmo modo de instalação) que fecha o ShotMark, atualiza e o reabre. O ícone da área de trabalho e a inicialização com o Windows ficam como você deixou.
+- **Versão portátil (ZIP) e Linux:** baixa o pacote, confere se a nova versão abre neste computador e troca os arquivos depois que o ShotMark fecha, reabrindo em seguida. Se algo falhar no meio (disco cheio, arquivo em uso), a versão anterior é mantida e o ShotMark avisa.
+- **macOS:** baixa o pacote da sua arquitetura e troca o `ShotMark.app` depois que o ShotMark fecha, reabrindo em seguida.
+- O download é conferido com o `SHA256SUMS.txt` da release; sem ele (ou se não bater), nada é instalado. Rascunhos e pré-releases são ignorados.
 - Nada é instalado sem confirmação. "Pular esta versão" deixa de avisar sobre ela, e a verificação automática pode ser desligada em Configurações › Sobre.
 
 ## Compilar com um clique

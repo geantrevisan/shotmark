@@ -201,12 +201,24 @@ namespace ShotMark.Editor
         public void ApplySettings()
         {
             var s = AppSettings.Current;
+            ShowHotkeyHints(s);
             if (Surface.Selected != null) return; // don't restyle the selected layer
             _suppressPropertyEdit = true;
             PickColor(s.DefaultColor);
             ThicknessSlider.Value = Math.Max(ThicknessSlider.Minimum, Math.Min(ThicknessSlider.Maximum, s.DefaultThickness));
             FontSlider.Value = Math.Max(FontSlider.Minimum, Math.Min(FontSlider.Maximum, s.DefaultFontSize));
             _suppressPropertyEdit = false;
+        }
+
+        /// <summary>The global hotkeys are the user's choice (most start empty): show the ones really in use.</summary>
+        private void ShowHotkeyHints(AppSettings s)
+        {
+            string key = !s.FullScreenHotkey.IsEmpty ? s.FullScreenHotkey.ToString().Replace(" + ", "+")
+                : s.UsePrintScreenKey ? "Shift+Print Screen" : "";
+            ToolTip.SetTip(CaptureFullButton, "Capturar todas as telas" + (key.Length > 0 ? $"  ({key})" : ""));
+            var repeat = s.RepeatHotkey;
+            RepeatRegionItem.InputGesture = repeat.IsEmpty ? null
+                : new KeyGesture(KeyMap.FromVirtualKey(repeat.Key), KeyMap.FromModifiers(repeat.Modifiers));
         }
 
         public void RefreshLibraryPublic() => RefreshLibrary();

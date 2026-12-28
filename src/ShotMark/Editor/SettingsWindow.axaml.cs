@@ -28,7 +28,8 @@ namespace ShotMark.Editor
         };
 
         private readonly List<Border> _colorSwatches = new List<Border>();
-        private AppSettings _working;
+        private readonly AppSettings _opened; // what the controls showed when the window opened
+        private readonly bool _startupBlocked;
         private string _defaultColor;
         private bool _ready;
 
@@ -37,16 +38,24 @@ namespace ShotMark.Editor
             InitializeComponent();
             Icon = AppIcon.Window;
             FontFamily = Fonts.Resolve("Segoe UI Variable Text, Segoe UI");
-            _working = AppSettings.Current.Clone();
-            _defaultColor = _working.DefaultColor;
+            _defaultColor = AppSettings.Current.DefaultColor;
+            _startupBlocked = PlatformServices.Current.StartupBlocked;
             Opened += (_, _) => PlatformServices.Current.ApplyTraits(this, WindowTraits.DarkTitleBar);
             // Designed for 860×620; shrink (never grow) on small screens or high display scaling.
             WindowFit.SizeToMonitor(this, 0.92, 0.9, 860, 620);
             AdaptToSystem();
             ExplainSystemShortcuts();
             BuildColorPicker();
+            foreach (var (box, _) in HotkeyBoxes) box.HotkeyChanged += (_, _) => UpdateHotkeyWarning();
             _ready = true;
-            Load(_working);
+            Load(AppSettings.Current);
+            if (_startupBlocked && StartWithWindows.IsChecked == true)
+            {
+                // Shown as it is, but not saved like that: only a click on the switch changes the setting.
+                StartWithWindows.IsChecked = false;
+                StartDesc.Text = "Desativado no Gerenciador de Tarefas do Windows (Aplicativos de inicialização). Ligue aqui para reativar.";
+            }
+            _opened = Store();
             VersionText.Text = "Versão " + (Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "1.0.0");
         }
 
@@ -76,6 +85,11 @@ namespace ShotMark.Editor
         /// <summary>The texts that are only true on Windows, reworded for the system in use.</summary>
         private void AdaptToSystem()
         {
+            if (PlatformServices.Current.PrintScreenNote is { } note)
+            {
+                PrintScreenNote.Text = note;
+                PrintScreenNote.IsVisible = true;
+            }
             if (OperatingSystem.IsWindows()) return;
 
             StartTitle.Text = "Iniciar com o sistema";
@@ -160,11 +174,13 @@ namespace ShotMark.Editor
             UpdateSliderTexts();
             UpdateFileNamePreview();
             UpdateDependentControls();
+            UpdateHotkeyWarning();
         }
 
+        /// <summary>The settings as the controls show them.</summary>
         private AppSettings Store()
         {
-            var s = _working;
+            var s = AppSettings.Current.Clone();
             s.StartWithWindows = StartWithWindows.IsChecked == true;
             s.StartInTray = StartInTray.IsChecked == true;
             s.ShowActionBar = AfterMenu.IsChecked == true;
@@ -202,12 +218,44 @@ namespace ShotMark.Editor
             return s;
         }
 
-        private static string? Validate(AppSettings s)
+        private IEnumerable<(HotkeyBox Box, string Name)> HotkeyBoxes => new[]
         {
-            var hotkeys = new[] { s.RegionHotkey, s.WindowHotkey, s.FullScreenHotkey, s.RepeatHotkey, s.DelayedHotkey }
-                .Where(h => !h.IsEmpty).ToList();
-            var dup = hotkeys.GroupBy(h => (h.Modifiers, h.Key)).FirstOrDefault(g => g.Count() > 1);
-            if (dup != null) return $"O atalho {dup.First()} está repetido.";
+            (HkRegion, "Capturar região / elemento"), (HkWindow, "Capturar janela ativa"), (HkFull, "Capturar tela inteira"),
+            (HkRepeat, "Repetir última região"), (HkDelayed, "Captura com atraso"),
+        };
+
+        /// <summary>The same combination for two actions: the second could never be registered. Null when there is none.</summary>
+        private string? HotkeyConflict()
+        {
+            var used = new Dictionary<(uint, uint), string>();
+            if (UsePrintScreen.IsChecked == true)
+            {
+                foreach (uint mods in new[] { 0u, HotkeySetting.ModAlt, HotkeySetting.ModShift })
+                    used[(mods, KeyMap.ToVirtualKey(Key.Snapshot))] = "Usar a tecla Print Screen";
+            }
+            foreach (var (box, name) in HotkeyBoxes)
+            {
+                var h = box.Hotkey;
+                if (h.IsEmpty) continue;
+                if (used.TryGetValue((h.Modifiers, h.Key), out var other))
+                    return $"O atalho {h} está repetido: \"{other}\" e \"{name}\".";
+                used[(h.Modifiers, h.Key)] = name;
+            }
+            return null;
+        }
+
+        private void UpdateHotkeyWarning()
+        {
+            if (!_ready) return;
+            HotkeyWarning.Text = HotkeyConflict();
+            HotkeyWarning.IsVisible = HotkeyWarning.Text != null;
+        }
+
+        private void UsePrintScreen_Changed(object? sender, RoutedEventArgs e) => UpdateHotkeyWarning();
+
+        private string? Validate(AppSettings s)
+        {
+            if (HotkeyConflict() is { } conflict) return conflict;
 
             foreach (var folder in new[] { s.LibraryFolder, s.AutoExport ? s.AutoExportFolder : null })
             {
@@ -390,9 +438,13 @@ namespace ShotMark.Editor
 
         private void Defaults_Click(object? sender, RoutedEventArgs e)
         {
-            var keep = _working.LastRegion;
-            _working = new AppSettings { LastRegion = keep };
-            Load(_working);
+            // The folders stay: with another library folder the user's captures would seem to have disappeared.
+            // What the app remembers by itself (window position, version seen…) is not in this window and stays too.
+            Load(new AppSettings
+            {
+                LibraryFolder = LibraryFolder.Text ?? "",
+                AutoExportFolder = AutoExportFolder.Text ?? "",
+            });
         }
 
         private void Cancel_Click(object? sender, RoutedEventArgs e)
@@ -410,7 +462,9 @@ namespace ShotMark.Editor
                 await UI.MessageBox.ShowAsync(this, error, "Configurações", MessageBoxButtons.Ok, MessageBoxIcon.Warning);
                 return;
             }
-            Result = s;
+            if (s.StartWithWindows && !_opened.StartWithWindows) PlatformServices.Current.UnblockStartup();
+            // Only what was changed here: a capture or the tray menu may have saved other settings meanwhile.
+            Result = AppSettings.Current.WithChanges(_opened, s);
             Close();
         }
     }

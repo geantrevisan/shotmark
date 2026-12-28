@@ -156,6 +156,13 @@ namespace ShotMark
 
             StartUpdateChecks();
             if (AppSettings.LoadProblem == null) AnnounceNewVersion(); // it would take the place of the warning
+            if (HasArg(args, UpdateInstaller.FailedArgument))
+            {
+                Notify($"A atualização não foi concluída. O ShotMark continua na versão {UpdateService.Format(UpdateService.CurrentVersion)}. " +
+                       "Clique aqui para baixar a nova pela página de versões.", warning: true, onClick: () => Shell.OpenUrl(UpdateService.ReleasesPage));
+            }
+            // Not right away: the setup or the helper that opened this copy may still be closing.
+            DispatcherTimer.RunOnce(() => Task.Run(UpdateService.CleanUp), TimeSpan.FromMinutes(1));
         }
 
         /// <summary>Where the system does not allow global hotkeys (Wayland): says once how to get the same result.</summary>
@@ -355,6 +362,8 @@ namespace ShotMark
                         Dispatcher.UIThread.Post(() =>
                         {
                             if (_exiting) return;
+                            // The setup gave up but never closed this copy: the update window already says so.
+                            if (HasArg(args, UpdateInstaller.FailedArgument)) return;
                             if (!RunCommand(args)) ShowEditor();
                         });
                     }
@@ -374,9 +383,7 @@ namespace ShotMark
         /// <summary>Re-applies everything that depends on the settings (hotkeys, Print Screen, startup, editor defaults).</summary>
         private void ApplySettings(bool showWarnings)
         {
-            _hotkeys?.UnregisterAll();
-            SetupPrintScreenHook();
-            var failed = RegisterHotkeys();
+            var failed = ApplyHotkeys();
             try { Platform.ApplyStartup(Settings.StartWithWindows); }
             catch (Exception ex) { Log.Error("Inicialização com o sistema", ex); }
             if (_printMenuItem != null) _printMenuItem.IsChecked = Settings.UsePrintScreenKey;
@@ -389,7 +396,38 @@ namespace ShotMark
             }
         }
 
+        /// <summary>Registers everything again from the current settings; returns the hotkeys other programs hold.</summary>
+        private List<string> ApplyHotkeys()
+        {
+            _hotkeys?.UnregisterAll();
+            if (_hotkeysSuspended) return new List<string>(); // done when they come back
+            SetupPrintScreenHook();
+            return RegisterHotkeys();
+        }
+
+        private bool _hotkeysSuspended;
+
+        /// <summary>Lets go of every global hotkey while Configurações records a new one.</summary>
+        internal void SuspendHotkeys()
+        {
+            if (_hotkeysSuspended) return;
+            _hotkeysSuspended = true;
+            _hotkeyRetry?.Stop();
+            _fallbackRetry?.Stop();
+            _printHook?.Dispose();
+            _printHook = null;
+            _hotkeys?.UnregisterAll();
+        }
+
+        internal void ResumeHotkeys()
+        {
+            if (!_hotkeysSuspended) return;
+            _hotkeysSuspended = false;
+            if (!_exiting && !_exitDone) ApplyHotkeys();
+        }
+
         private bool _settingsOpen;
+        private SettingsWindow? _settingsWindow;
 
         private void ShowSettings() => ShowSettings(null);
 
@@ -401,7 +439,7 @@ namespace ShotMark
             try
             {
                 var owner = _editor != null && _editor.IsVisible ? _editor : null;
-                var win = new SettingsWindow { Icon = AppIcon.Window };
+                var win = _settingsWindow = new SettingsWindow { Icon = AppIcon.Window };
                 if (page != null) win.ShowPage(page);
                 var result = await win.ShowAsync(owner);
                 if (result != null)
@@ -418,6 +456,7 @@ namespace ShotMark
             finally
             {
                 _settingsOpen = false;
+                _settingsWindow = null;
             }
         }
 
@@ -534,11 +573,38 @@ namespace ShotMark
             if (_takenHotkeys.Count == 0) _hotkeyRetry?.Stop();
         }
 
+        private readonly List<(HotkeySetting Hotkey, Action Action)> _printFallback = new List<(HotkeySetting, Action)>();
+        private DispatcherTimer? _fallbackRetry;
+
+        /// <summary>
+        /// Windows does not call our Print Screen hook while a program running as administrator is in front (Task
+        /// Manager, installers), but it still delivers registered hotkeys there. So the key is registered as well;
+        /// normally the hook swallows it first. On Windows 11 the registration fails while Print Screen opens the
+        /// Snipping Tool: that is no reason to warn (the hook works), only to look again once in a while.
+        /// </summary>
+        private void RegisterPrintScreenFallback()
+        {
+            _printFallback.RemoveAll(t => _hotkeys == null || _hotkeys.Register(t.Hotkey.Modifiers, t.Hotkey.Key, t.Action));
+            if (_printFallback.Count == 0)
+            {
+                _fallbackRetry?.Stop();
+                return;
+            }
+            if (_fallbackRetry == null)
+            {
+                _fallbackRetry = new DispatcherTimer { Interval = TimeSpan.FromMinutes(5) };
+                _fallbackRetry.Tick += (_, _) => RegisterPrintScreenFallback();
+            }
+            _fallbackRetry.Start();
+        }
+
         private List<string> RegisterHotkeys()
         {
             var failed = new List<string>();
             _takenHotkeys.Clear();
             _hotkeyRetry?.Stop();
+            _printFallback.Clear();
+            _fallbackRetry?.Stop();
             if (_hotkeys == null || !Platform.SupportsGlobalHotkeys) return failed; // nothing to register nor to try again
 
             bool TryRegister(HotkeySetting h, Action action)
@@ -561,6 +627,14 @@ namespace ShotMark
             Add(Settings.RepeatHotkey, () => RepeatLastRegion(settle: false));
             Add(Settings.DelayedHotkey, () => StartRegionCapture(Settings.DefaultDelaySeconds > 0 ? Settings.DefaultDelaySeconds : 3));
 
+            if (Settings.UsePrintScreenKey && _printHook != null)
+            {
+                _printFallback.Add((new HotkeySetting(0, VkSnapshot), () => OnPrintScreen(PrintScreenAction.Region)));
+                _printFallback.Add((new HotkeySetting(HotkeySetting.ModAlt, VkSnapshot), () => OnPrintScreen(PrintScreenAction.ActiveWindow)));
+                _printFallback.Add((new HotkeySetting(HotkeySetting.ModShift, VkSnapshot), () => OnPrintScreen(PrintScreenAction.FullScreen)));
+                RegisterPrintScreenFallback();
+            }
+
             // Where the system cannot hand over Print Screen exclusively, it is an ordinary hotkey.
             if (Settings.UsePrintScreenKey && _printHook == null)
             {
@@ -582,9 +656,15 @@ namespace ShotMark
         }
 
         private bool _printHookActive;
+        private long _lastPrintScreen = long.MinValue / 2;
 
         private void OnPrintScreen(PrintScreenAction action)
         {
+            // Should the hook and the registered hotkey both report the same press, it still counts once.
+            long now = Environment.TickCount64;
+            if (now - _lastPrintScreen < 300) return;
+            _lastPrintScreen = now;
+
             if (_recorder != null)
             {
                 StopRecording(); // Print Screen during a recording = stop
@@ -859,7 +939,9 @@ namespace ShotMark
         {
             var session = await BeginCapture(0);
             if (session == null) return;
-            bool editorWasVisible = _editor?.IsVisible == true && _editor.WindowState != WindowState.Minimized;
+            // Hiding the editor would close a dialog open on top of it (Configurações) and lose what was typed there.
+            bool editorWasVisible = _editor?.IsVisible == true && _editor.WindowState != WindowState.Minimized
+                                    && _editor.OwnedWindows.Count == 0;
             try
             {
                 if (editorWasVisible) _editor!.Hide();
@@ -1371,7 +1453,9 @@ namespace ShotMark
             }
             _whatsNewWindow = new WhatsNewWindow(justUpdated) { Icon = AppIcon.Window };
             _whatsNewWindow.Closed += (_, _) => _whatsNewWindow = null;
-            _whatsNewWindow.Show();
+            // From Configurações › Sobre it belongs to that window, which could otherwise cover it.
+            if (_settingsWindow is { IsVisible: true }) _whatsNewWindow.Show(_settingsWindow);
+            else _whatsNewWindow.Show();
             _whatsNewWindow.Activate();
 
             Settings.LastSeenVersion = UpdateService.Format(UpdateService.CurrentVersion);
@@ -1451,7 +1535,8 @@ namespace ShotMark
                 _updateWindow.Activate();
                 return;
             }
-            var window = new UpdateWindow(info, CanInstallUpdate, ExitApp) { Icon = AppIcon.Window };
+            var window = new UpdateWindow(info, CanInstallUpdate, ExitApp,
+                text => Notify(text, warning: true, onClick: () => Shell.OpenUrl(info.PageUrl))) { Icon = AppIcon.Window };
             _updateWindow = window;
             window.Closed += (_, _) =>
             {

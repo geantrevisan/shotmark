@@ -128,6 +128,13 @@ namespace ShotMark.Platform
 
         bool IsStartupRegistered();
         void ApplyStartup(bool enabled);
+        /// <summary>The user disabled the startup entry in the system itself (Task Manager on Windows): it is registered but does not run.</summary>
+        bool StartupBlocked => false;
+        /// <summary>Undoes that; only for when the user turns the option on in ShotMark.</summary>
+        void UnblockStartup() { }
+
+        /// <summary>What the user should know about the Print Screen key on this computer (shown in Configurações), or null.</summary>
+        string? PrintScreenNote => null;
 
         bool SetClipboardImage(Bitmap image);
         /// <summary>

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using ShotMark.Services;
 
@@ -62,10 +63,13 @@ namespace ShotMark.Core
 
         // ---- Atalhos ----
         public HotkeySetting RegionHotkey { get; set; } = new HotkeySetting(HotkeySetting.ModControl | HotkeySetting.ModShift, 0x58);      // Ctrl+Shift+X
-        public HotkeySetting WindowHotkey { get; set; } = new HotkeySetting(HotkeySetting.ModControl | HotkeySetting.ModShift, 0x57);      // Ctrl+Shift+W
-        public HotkeySetting FullScreenHotkey { get; set; } = new HotkeySetting(HotkeySetting.ModControl | HotkeySetting.ModShift, 0x46);  // Ctrl+Shift+F
-        public HotkeySetting RepeatHotkey { get; set; } = new HotkeySetting(HotkeySetting.ModControl | HotkeySetting.ModShift, 0x52);      // Ctrl+Shift+R
-        public HotkeySetting DelayedHotkey { get; set; } = new HotkeySetting(HotkeySetting.ModControl | HotkeySetting.ModShift, 0x44);     // Ctrl+Shift+D
+        // Only the region hotkey is on by default: every combination registered here is taken away from all other
+        // programs, and Print Screen already covers the window and the full screen. Settings files written by
+        // earlier versions hold every hotkey explicitly, so they keep Ctrl+Shift+W/F/R/D.
+        public HotkeySetting WindowHotkey { get; set; } = new HotkeySetting();
+        public HotkeySetting FullScreenHotkey { get; set; } = new HotkeySetting();
+        public HotkeySetting RepeatHotkey { get; set; } = new HotkeySetting();
+        public HotkeySetting DelayedHotkey { get; set; } = new HotkeySetting();
 
         // ---- Saída ----
         public string LibraryFolder { get; set; } = DefaultLibraryFolder;
@@ -247,6 +251,22 @@ namespace ShotMark.Core
         }
 
         public AppSettings Clone() => JsonSerializer.Deserialize<AppSettings>(JsonSerializer.Serialize(this, Json), Json) ?? new AppSettings();
+
+        /// <summary>
+        /// These settings plus only what changed between <paramref name="before"/> and <paramref name="after"/>.
+        /// The settings window works on a copy, and meanwhile the rest of the app goes on saving (last region, tray
+        /// switches, version seen): writing the whole copy back would undo that.
+        /// </summary>
+        public AppSettings WithChanges(AppSettings before, AppSettings after)
+        {
+            var result = JsonSerializer.SerializeToNode(this, Json)!.AsObject();
+            var old = JsonSerializer.SerializeToNode(before, Json)!.AsObject();
+            foreach (var (name, value) in JsonSerializer.SerializeToNode(after, Json)!.AsObject())
+            {
+                if (!JsonNode.DeepEquals(value, old[name])) result[name] = value?.DeepClone();
+            }
+            return result.Deserialize<AppSettings>(Json) ?? Clone();
+        }
 
         /// <summary>Makes these settings the current ones and writes them to disk.</summary>
         public void SaveAsCurrent()

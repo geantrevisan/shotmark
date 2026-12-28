@@ -17,6 +17,8 @@
 #define AppPublisher "Gean Fioramonte Trevisan"
 #define AppURL "https://github.com/geantrevisan/shotmark"
 #define AppExe "ShotMark.exe"
+; Chave de desinstalação que o Inno Setup cria a partir do AppId abaixo.
+#define UninstallKey "Software\Microsoft\Windows\CurrentVersion\Uninstall\{6F3C2B1E-8A4D-4F7B-9C21-5D0E7A9B3C42}_is1"
 
 [Setup]
 AppId={{6F3C2B1E-8A4D-4F7B-9C21-5D0E7A9B3C42}
@@ -62,11 +64,11 @@ Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs 
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"
-Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon; Check: not IsSilentUpgrade
 
 [Registry]
 ; Mesmo valor que o próprio app grava em Configurações > Geral > Iniciar com o Windows.
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "ShotMark"; ValueData: """{app}\{#AppExe}"" --tray"; Tasks: startup; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "ShotMark"; ValueData: """{app}\{#AppExe}"" --tray"; Tasks: startup; Check: not IsSilentUpgrade; Flags: uninsdeletevalue
 ; Arquivos .smk abrem com o ShotMark; imagens só ganham o ShotMark na lista do "Abrir com" (o programa padrão não muda).
 Root: HKA; Subkey: "Software\Classes\.smk\OpenWithProgids"; ValueType: string; ValueName: "ShotMark.smk"; ValueData: ""; Flags: uninsdeletevalue
 Root: HKA; Subkey: "Software\Classes\ShotMark.smk"; ValueType: string; ValueName: ""; ValueData: "Captura do ShotMark"; Flags: uninsdeletekey
@@ -95,10 +97,50 @@ Filename: "{sys}\taskkill.exe"; Parameters: "/im {#AppExe} /f"; Flags: runhidden
 [UninstallDelete]
 ; Remove a entrada de inicialização mesmo se foi ligada pelo app (as capturas do usuário são mantidas).
 Type: files; Name: "{app}\*.log"
+; Atualizações baixadas e arquivos temporários do app (melhor esforço: é a pasta de quem desinstala).
+Type: filesandordirs; Name: "{%TEMP}\{#AppName}"
+Type: filesandordirs; Name: "{%TEMP}\.net\{#AppName}"
 
 [Code]
+var
+  SilentUpgrade, CopyStarted, CopyDone: Boolean;
+
+function InitializeSetup: Boolean;
+begin
+  // Verificado uma vez só, antes de este instalador gravar a própria chave de desinstalação.
+  SilentUpgrade := WizardSilent and
+    (RegKeyExists(HKEY_CURRENT_USER, '{#UninstallKey}') or RegKeyExists(HKEY_LOCAL_MACHINE, '{#UninstallKey}'));
+  Result := True;
+end;
+
+// Atualização automática: não recria o ícone nem a inicialização com o Windows que o usuário removeu.
+// Numa primeira instalação silenciosa (winget etc.) as opções padrão valem.
+function IsSilentUpgrade: Boolean;
+begin
+  Result := SilentUpgrade;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssInstall then CopyStarted := True;
+  if CurStep = ssPostInstall then CopyDone := True;
+end;
+
+// A atualização fechou o ShotMark mas falhou no meio (disco cheio, antivírus): reabre a versão que ficou,
+// que avisa o usuário. Em caso de sucesso quem reabre é a seção [Run].
+procedure DeinitializeSetup;
+var
+  Code: Integer;
+begin
+  if SilentUpgrade and CopyStarted and not CopyDone then
+    ExecAsOriginalUser(ExpandConstant('{app}\{#AppExe}'), '--update-failed', '', SW_SHOWNORMAL, ewNoWait, Code);
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usPostUninstall then
+  begin
     RegDeleteValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', 'ShotMark');
+    RegDeleteValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run', 'ShotMark');
+  end;
 end;

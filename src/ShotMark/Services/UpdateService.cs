@@ -42,7 +42,7 @@ namespace ShotMark.Services
         public long AssetSize { get; set; }
         public bool IsInstaller { get; set; }
 
-        /// <summary>SHA256SUMS.txt published with the release, if any.</summary>
+        /// <summary>SHA256SUMS.txt published with the release; null while the release is still being uploaded.</summary>
         public string? ChecksumsUrl { get; set; }
 
         public string VersionText => UpdateService.Format(Version);
@@ -51,13 +51,13 @@ namespace ShotMark.Services
     /// <summary>
     /// Checks the GitHub releases of ShotMark and updates the app in place:
     ///  - Windows, installed with the setup program → downloads ShotMark-Setup-x.y.z.exe and runs it silently
-    ///    (the installer reopens ShotMark when it finishes);
-    ///  - Windows, portable copy → downloads the ZIP, and a small script swaps the files once ShotMark has closed;
-    ///  - Linux → downloads ShotMark-x.y.z-linux-x64.tar.gz (or arm64) and a script copies it over the app folder;
+    ///    (the installer closes ShotMark when it is about to copy the files and reopens it when it finishes);
+    ///  - Windows, portable copy, and Linux → downloads the package (.zip / .tar.gz), and the new version itself swaps
+    ///    the files once ShotMark has closed (<see cref="UpdateInstaller"/>);
     ///  - macOS → downloads ShotMark-x.y.z-macos-arm64.zip (or x64) and a script replaces ShotMark.app.
     /// A copy that cannot be replaced (system package, read-only folder, not inside an .app bundle) gets no
     /// download: the update window then opens the release page.
-    /// Downloads are verified against SHA256SUMS.txt when the release includes it.
+    /// Nothing is installed without a matching line in the SHA256SUMS.txt of the release.
     /// </summary>
     public static class UpdateService
     {
@@ -193,167 +193,291 @@ namespace ShotMark.Services
             Uri.TryCreate(url, UriKind.Absolute, out var u) && u.Scheme == Uri.UriSchemeHttps &&
             (u.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase) || u.Host.EndsWith(".githubusercontent.com", StringComparison.OrdinalIgnoreCase));
 
+        /// <summary>How long the connection may stay silent before the download is given up (the self-test shortens it).</summary>
+        internal static TimeSpan StallTimeout { get; set; } = TimeSpan.FromSeconds(30);
+
+        /// <summary>
+        /// Where updates are downloaded and unpacked, one subfolder per version. Windows and macOS have a temporary
+        /// folder per user; on Linux /tmp is shared, and another user could swap the files after they were verified.
+        /// </summary>
+        private static string UpdateFolder
+        {
+            get
+            {
+                if (!OperatingSystem.IsLinux()) return Path.Combine(Path.GetTempPath(), "ShotMark", "update");
+                string? cache = Environment.GetEnvironmentVariable("XDG_CACHE_HOME");
+                if (string.IsNullOrEmpty(cache) || !Path.IsPathRooted(cache))
+                    cache = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".cache");
+                return Path.Combine(cache, "ShotMark", "update");
+            }
+        }
+
+        private static void CreatePrivateFolder(string path)
+        {
+            if (OperatingSystem.IsWindows()) Directory.CreateDirectory(path);
+            else Directory.CreateDirectory(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+
         /// <summary>Downloads the update file and verifies size and SHA-256. Returns the local path.</summary>
         public static async Task<string> DownloadAsync(UpdateInfo info, IProgress<double>? progress, CancellationToken ct)
         {
             if (info.AssetUrl == null || info.AssetName == null)
                 throw new InvalidOperationException("Esta versão não tem arquivo de atualização para esta instalação.");
 
-            string assetName = info.AssetName;
-            string dir = Path.Combine(TempFolder.Root, "update", info.VersionText);
-            Directory.CreateDirectory(dir);
+            using var stall = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            try
+            {
+                return await DownloadAsync(info, info.AssetName, info.AssetUrl, progress, stall, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                // Not cancelled by the user: the connection went silent (Wi-Fi dropped, computer slept).
+                throw new TimeoutException("A conexão foi interrompida. Tente novamente.");
+            }
+            catch (Exception ex) when (ex is HttpRequestException or HttpIOException)
+            {
+                throw new IOException("Não foi possível baixar do GitHub. Verifique a conexão e tente novamente.", ex);
+            }
+        }
+
+        private static async Task<string> DownloadAsync(UpdateInfo info, string assetName, string assetUrl,
+            IProgress<double>? progress, CancellationTokenSource stall, CancellationToken ct)
+        {
+            const string notReady = "A nova versão ainda está sendo publicada (falta a verificação do arquivo). " +
+                                    "Tente mais tarde ou baixe pela página da versão.";
+
+            // First the checksum: without it there is no point in downloading the rest.
+            if (info.ChecksumsUrl == null) throw new InvalidDataException(notReady);
+            stall.CancelAfter(StallTimeout);
+            string sums = await Http.GetStringAsync(info.ChecksumsUrl, stall.Token).ConfigureAwait(false);
+            string expected = FindChecksum(sums, assetName) ?? throw new InvalidDataException(notReady);
+
+            string dir = Path.Combine(UpdateFolder, info.VersionText);
+            CreatePrivateFolder(dir);
             string path = Path.Combine(dir, Path.GetFileName(assetName));
+            if (File.Exists(path) && await MatchesAsync(path, expected, ct).ConfigureAwait(false))
+            {
+                progress?.Report(1.0); // downloaded before, but the installation did not go through
+                return path;
+            }
+
             string part = path + ".part";
-
-            using (var response = await Http.GetAsync(info.AssetUrl, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false))
+            try
             {
-                response.EnsureSuccessStatusCode();
-                long total = response.Content.Headers.ContentLength ?? info.AssetSize;
-                await using var src = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-                await using var dst = File.Create(part);
-                var buffer = new byte[81920];
-                long done = 0;
-                int read;
-                while ((read = await src.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
+                stall.CancelAfter(StallTimeout);
+                using (var response = await Http.GetAsync(assetUrl, HttpCompletionOption.ResponseHeadersRead, stall.Token).ConfigureAwait(false))
                 {
-                    await dst.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
-                    done += read;
-                    if (total > 0) progress?.Report((double)done / total);
-                }
-            }
-
-            if (info.AssetSize > 0 && new FileInfo(part).Length != info.AssetSize)
-            {
-                File.Delete(part);
-                throw new InvalidDataException("O download veio incompleto. Tente novamente.");
-            }
-
-            if (info.ChecksumsUrl != null)
-            {
-                string sums = await Http.GetStringAsync(info.ChecksumsUrl, ct).ConfigureAwait(false);
-                string? expected = sums.Split('\n')
-                    .Select(l => l.Trim())
-                    .Where(l => l.EndsWith(assetName, StringComparison.OrdinalIgnoreCase))
-                    .Select(l => Regex.Match(l, "[0-9a-fA-F]{64}").Value)
-                    .FirstOrDefault(h => h.Length == 64);
-                if (expected == null)
-                {
-                    Log.Info($"Atualização: {assetName} não consta em SHA256SUMS; verificação de hash ignorada.");
-                }
-                else
-                {
-                    string actual;
-                    await using (var fs = File.OpenRead(part))
-                        actual = Convert.ToHexString(await SHA256.HashDataAsync(fs, ct).ConfigureAwait(false));
-                    if (!actual.Equals(expected, StringComparison.OrdinalIgnoreCase))
+                    response.EnsureSuccessStatusCode();
+                    long total = response.Content.Headers.ContentLength ?? info.AssetSize;
+                    await using var src = await response.Content.ReadAsStreamAsync(stall.Token).ConfigureAwait(false);
+                    await using var dst = File.Create(part);
+                    var buffer = new byte[81920];
+                    long done = 0;
+                    int read;
+                    while ((read = await src.ReadAsync(buffer, stall.Token).ConfigureAwait(false)) > 0)
                     {
-                        File.Delete(part);
-                        throw new InvalidDataException("O arquivo baixado não confere com o checksum publicado. A atualização foi cancelada.");
+                        stall.CancelAfter(StallTimeout); // data arrived: start counting again
+                        await dst.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
+                        done += read;
+                        if (total > 0) progress?.Report((double)done / total);
                     }
                 }
-            }
-            else
-            {
-                Log.Info("Atualização: a release não publica SHA256SUMS; apenas o tamanho foi verificado.");
-            }
+                stall.CancelAfter(Timeout.InfiniteTimeSpan);
 
-            File.Move(part, path, overwrite: true);
+                if (info.AssetSize > 0 && new FileInfo(part).Length != info.AssetSize)
+                    throw new InvalidDataException("O download veio incompleto. Tente novamente.");
+                if (!await MatchesAsync(part, expected, ct).ConfigureAwait(false))
+                    throw new InvalidDataException("O arquivo baixado não confere com o checksum publicado. A atualização foi cancelada.");
+                File.Move(part, path, overwrite: true);
+            }
+            catch (Exception)
+            {
+                TryDelete(part);
+                throw;
+            }
             progress?.Report(1.0);
             return path;
         }
 
+        /// <summary>The SHA-256 of a file in a "hash  name" list, or null when it is not there.</summary>
+        internal static string? FindChecksum(string sums, string fileName)
+        {
+            foreach (var line in sums.Split('\n'))
+            {
+                var m = Regex.Match(line.Trim('\uFEFF', ' ', '\t', '\r'), @"^([0-9a-fA-F]{64})\s+\*?(.+)$");
+                if (m.Success && m.Groups[2].Value.Equals(fileName, StringComparison.OrdinalIgnoreCase)) return m.Groups[1].Value;
+            }
+            return null;
+        }
+
+        private static async Task<bool> MatchesAsync(string path, string sha256, CancellationToken ct)
+        {
+            await using var fs = File.OpenRead(path);
+            return Convert.ToHexString(await SHA256.HashDataAsync(fs, ct).ConfigureAwait(false)).Equals(sha256, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static Process? _setup;
+
+        /// <summary>The setup program started by <see cref="StartInstallAsync"/> is still working.</summary>
+        public static bool SetupRunning => _setup is { HasExited: false };
+
         /// <summary>
-        /// Starts the installation. The caller must exit ShotMark right after this returns
-        /// (the setup closes it anyway; the update scripts wait for it).
+        /// Starts the installation. With the setup program, returns its process: ShotMark stays open, the setup closes
+        /// it when it is about to copy the files, and if the setup ends first (administrator password refused, blocked
+        /// by an antivirus) nothing was installed. In the other cases returns null, and the caller must exit ShotMark
+        /// so that its files can be swapped.
         /// </summary>
-        public static void StartInstall(UpdateInfo info, string downloadedFile)
+        public static async Task<Process?> StartInstallAsync(UpdateInfo info, string downloadedFile)
         {
             if (info.IsInstaller)
             {
                 // Inno Setup reuses the previous folder and install mode (per-user or all users);
                 // /SILENT shows only a progress window, and the installer reopens ShotMark at the end.
-                Process.Start(new ProcessStartInfo(downloadedFile, "/SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS")
+                // /MERGETASKS: an update does not bring back the desktop icon or the start with Windows.
+                _setup = Process.Start(new ProcessStartInfo(downloadedFile,
+                    "/SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /MERGETASKS=\"!startup,!desktopicon\"")
                 {
                     UseShellExecute = true,
-                });
-                return;
+                }) ?? throw new InvalidOperationException("Não foi possível abrir o instalador.");
+                return _setup;
             }
 
-            if (OperatingSystem.IsWindows()) StartWindowsPortable(downloadedFile);
-            else if (OperatingSystem.IsMacOS()) StartMac(downloadedFile);
-            else StartLinux(downloadedFile);
+            if (OperatingSystem.IsMacOS())
+            {
+                await Task.Run(() => StartMac(downloadedFile));
+                return null;
+            }
+
+            if (!CanWrite(AppDir))
+                throw new UnauthorizedAccessException($"Sem permissão para gravar em \"{AppDir}\". Baixe a nova versão pela página de releases.");
+            await StartSwapAsync(await Task.Run(() => Unpack(downloadedFile)), Path.GetDirectoryName(downloadedFile)!);
+            return null;
         }
 
-        /// <summary>Windows portable copy: unpack next to the download, then let a script replace the files after we exit.</summary>
-        private static void StartWindowsPortable(string downloadedFile)
+        /// <summary>Windows portable copy and Linux: unpacks next to the download and returns the folder with the program.</summary>
+        private static string Unpack(string downloadedFile)
         {
-            string appDir = AppDir;
-            if (!CanWrite(appDir))
-                throw new UnauthorizedAccessException($"Sem permissão para gravar em \"{appDir}\". Baixe a nova versão pela página de releases.");
-
             string staging = Path.Combine(Path.GetDirectoryName(downloadedFile)!, "files");
             if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
-            ZipFile.ExtractToDirectory(downloadedFile, staging);
-            if (!File.Exists(Path.Combine(staging, "ShotMark.exe")))
-                throw new InvalidDataException("O pacote baixado não contém o ShotMark.exe.");
-
-            int pid = Environment.ProcessId;
-            string script = Path.Combine(Path.GetDirectoryName(downloadedFile)!, "aplicar-atualizacao.cmd");
-            var sb = new StringBuilder();
-            sb.AppendLine("@echo off");
-            sb.AppendLine("chcp 65001 >nul");
-            sb.AppendLine("set /a tries=0");
-            sb.AppendLine(":wait");
-            sb.AppendLine($"tasklist /fi \"PID eq {pid}\" | find \"{pid}\" >nul || goto copy");
-            sb.AppendLine("set /a tries+=1");
-            sb.AppendLine("if %tries% geq 60 goto copy");
-            sb.AppendLine("timeout /t 1 /nobreak >nul");
-            sb.AppendLine("goto wait");
-            sb.AppendLine(":copy");
-            sb.AppendLine($"xcopy \"{staging}\\*\" \"{appDir}\\\" /e /y /q /r >nul");
-            sb.AppendLine($"start \"\" \"{Path.Combine(appDir, "ShotMark.exe")}\"");
-            sb.AppendLine("(goto) 2>nul & del \"%~f0\"");
-            File.WriteAllText(script, sb.ToString(), new UTF8Encoding(false));
-
-            Process.Start(new ProcessStartInfo("cmd.exe", $"/c \"\"{script}\"\"")
-            {
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                WindowStyle = ProcessWindowStyle.Hidden,
-            });
-        }
-
-        /// <summary>Linux: unpack the .tar.gz next to the download; a script copies it over the app folder after we exit.</summary>
-        private static void StartLinux(string downloadedFile)
-        {
-            string appDir = AppDir;
-            if (!CanWrite(appDir))
-                throw new UnauthorizedAccessException($"Sem permissão para gravar em \"{appDir}\". Baixe a nova versão pela página de releases.");
-
-            string work = Path.GetDirectoryName(downloadedFile)!;
-            string staging = Path.Combine(work, "files");
-            if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
             Directory.CreateDirectory(staging);
-            using (var fs = File.OpenRead(downloadedFile))
-            using (var gz = new GZipStream(fs, CompressionMode.Decompress))
+            if (OperatingSystem.IsWindows())
             {
+                ZipFile.ExtractToDirectory(downloadedFile, staging);
+            }
+            else
+            {
+                using var fs = File.OpenRead(downloadedFile);
+                using var gz = new GZipStream(fs, CompressionMode.Decompress);
                 System.Formats.Tar.TarFile.ExtractToDirectory(gz, staging, overwriteFiles: true);
             }
 
             // The archive holds the files directly or inside one top-level folder.
-            string? source = FindFolderWith(staging, "ShotMark");
-            if (source == null) throw new InvalidDataException("O pacote baixado não contém o executável do ShotMark.");
+            return FindFolderWith(staging, UpdateInstaller.PackageExe)
+                   ?? throw new InvalidDataException("O pacote baixado não contém o executável do ShotMark.");
+        }
 
-            string exe = Path.Combine(appDir, "ShotMark");
-            var sb = new StringBuilder();
-            sb.Append("#!/bin/sh\n");
-            AppendWaitForExit(sb);
-            sb.Append($"cp -Rf {Sh(source + "/.")} {Sh(appDir + "/")}\n");
-            sb.Append($"chmod +x {Sh(exe)}\n");
-            sb.Append($"rm -rf {Sh(staging)}\n");
-            sb.Append($"nohup {Sh(exe)} >/dev/null 2>&1 &\n");
-            sb.Append("rm -f \"$0\"\n");
-            RunScript(Path.Combine(work, "aplicar-atualizacao.sh"), sb.ToString());
+        /// <summary>
+        /// Starts the new version so that it swaps the files as soon as this one has closed, and waits until it is
+        /// ready for that: a new version that cannot run on this computer must not cost the user the current one.
+        /// </summary>
+        private static async Task StartSwapAsync(string source, string work)
+        {
+            string ready = Path.Combine(work, "pronto");
+            File.Delete(ready);
+            string exe = Path.Combine(source, UpdateInstaller.PackageExe);
+            if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(exe, File.GetUnixFileMode(exe) | UnixFileMode.UserExecute);
+
+            var psi = new ProcessStartInfo(exe) { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = work };
+            foreach (var a in new[] { UpdateInstaller.Argument, Environment.ProcessId.ToString(), source, AppDir, ExeName, ready })
+                psi.ArgumentList.Add(a);
+            using var helper = Process.Start(psi) ?? throw new InvalidOperationException("Não foi possível iniciar a nova versão.");
+
+            for (int i = 0; i < 450; i++) // 45 s: the first start of a new program can be slow (antivirus)
+            {
+                if (File.Exists(ready)) return;
+                if (helper.HasExited) break;
+                await Task.Delay(100);
+            }
+            try { helper.Kill(); }
+            catch (InvalidOperationException) { /* it has just ended */ }
+            throw new InvalidOperationException("A nova versão não abriu neste computador; nada foi alterado.");
+        }
+
+        /// <summary>The file name of the running program, which the user may have changed.</summary>
+        private static string ExeName
+        {
+            get
+            {
+                string? name = Path.GetFileName(Environment.ProcessPath);
+                return name != null && File.Exists(Path.Combine(AppDir, name)) ? name : UpdateInstaller.PackageExe;
+            }
+        }
+
+        /// <summary>
+        /// Deletes what earlier updates left behind (each one is about 80 MB). Called some time after the start: the
+        /// setup or the helper that opened this copy may still be closing. Whatever is in use stays for the next time.
+        /// </summary>
+        public static void CleanUp()
+        {
+            try
+            {
+                UpdateInstaller.DeleteLeftovers(AppDir, ExeName);
+                CleanUp(UpdateFolder, CurrentVersion);
+                if (OperatingSystem.IsWindows()) DeleteOldRuntimeFiles();
+            }
+            catch (Exception ex)
+            {
+                Log.Error("Limpar atualizações antigas", ex);
+            }
+        }
+
+        /// <summary>Deletes the subfolders of versions that are not newer than <paramref name="current"/>.</summary>
+        internal static void CleanUp(string updateFolder, Version current)
+        {
+            if (!Directory.Exists(updateFolder)) return;
+            foreach (var dir in Directory.GetDirectories(updateFolder))
+            {
+                if (Version.TryParse(Path.GetFileName(dir), out var version) && version <= current) TryDeleteFolder(dir);
+            }
+        }
+
+        /// <summary>
+        /// The single-file program unpacks its native libraries to %TEMP%\.net\ShotMark\&lt;id&gt;, a new folder for each
+        /// version. Deletes the others; one that a running copy uses cannot be renamed and stays whole.
+        /// </summary>
+        private static void DeleteOldRuntimeFiles()
+        {
+            string root = Path.Combine(Path.GetTempPath(), ".net", Path.GetFileNameWithoutExtension(ExeName));
+            string? mine = (AppContext.GetData("NATIVE_DLL_SEARCH_DIRECTORIES") as string ?? "").Split(Path.PathSeparator)
+                .Select(d => d.TrimEnd('\\', '/'))
+                .FirstOrDefault(d => string.Equals(Path.GetDirectoryName(d), root, StringComparison.OrdinalIgnoreCase));
+            if (mine == null) return; // not running from there: leave it alone
+            foreach (var dir in Directory.GetDirectories(root))
+            {
+                if (string.Equals(dir, mine, StringComparison.OrdinalIgnoreCase)) continue;
+                string doomed = dir.EndsWith(".apagar", StringComparison.Ordinal) ? dir : dir + ".apagar";
+                try
+                {
+                    if (doomed != dir) Directory.Move(dir, doomed);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    continue; // in use
+                }
+                TryDeleteFolder(doomed);
+            }
+        }
+
+        private static void TryDelete(string path)
+        {
+            try { File.Delete(path); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* the next download replaces it */ }
+        }
+
+        private static void TryDeleteFolder(string path)
+        {
+            try { Directory.Delete(path, recursive: true); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* in use: next time */ }
         }
 
         /// <summary>macOS: unpack the .zip (it holds ShotMark.app); a script swaps the running bundle after we exit and reopens it.</summary>
@@ -391,12 +515,13 @@ namespace ShotMark.Services
             sb.Append("#!/bin/sh\n");
             AppendWaitForExit(sb);
             sb.Append($"rm -rf {Sh(backup)}\n");
-            // Put the old bundle back if the new one cannot be moved into place.
+            // Put the old bundle back if the new one cannot be moved into place, and let the app tell the user.
+            sb.Append($"failed='--args {UpdateInstaller.FailedArgument}'\n");
             sb.Append($"if mv {Sh(bundle)} {Sh(backup)}; then\n");
-            sb.Append($"  if mv {Sh(newBundle)} {Sh(bundle)}; then rm -rf {Sh(backup)}; else mv {Sh(backup)} {Sh(bundle)}; fi\n");
+            sb.Append($"  if mv {Sh(newBundle)} {Sh(bundle)}; then rm -rf {Sh(backup)}; failed=; else rm -rf {Sh(bundle)}; mv {Sh(backup)} {Sh(bundle)}; fi\n");
             sb.Append("fi\n");
             sb.Append($"rm -rf {Sh(staging)}\n");
-            sb.Append($"open {Sh(bundle)}\n");
+            sb.Append($"open {Sh(bundle)} $failed\n");
             sb.Append("rm -f \"$0\"\n");
             RunScript(Path.Combine(work, "aplicar-atualizacao.sh"), sb.ToString());
         }
