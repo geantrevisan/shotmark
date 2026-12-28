@@ -890,12 +890,7 @@ namespace ShotMark.Editor
             {
                 var path = ExportTempPng();
                 if (path == null) return;
-                var file = await StorageProvider.TryGetFileFromPathAsync(path);
-                if (file == null) return;
-                var data = new DataTransfer();
-                data.Add(DataTransferItem.CreateFile(file));
-                var effect = await DragDrop.DoDragDropAsync(e, data, DragDropEffects.Copy);
-                if (effect != DragDropEffects.None) SetStatus("Imagem arrastada.");
+                if (await FileDrag.RunAsync(e, this, path)) SetStatus("Imagem arrastada.");
             }
             catch (Exception ex)
             {

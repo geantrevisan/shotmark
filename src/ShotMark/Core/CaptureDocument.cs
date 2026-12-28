@@ -276,7 +276,16 @@ namespace ShotMark.Core
             ImageUtil.RememberPng(image, png); // saving the edits writes the same picture back
 
             var doc = new CaptureDocument(image) { FilePath = path };
-            var manifest = json != null ? JsonSerializer.Deserialize<Manifest>(json, AnnotationSerializer.Options) : null;
+            Manifest? manifest;
+            try
+            {
+                manifest = json != null ? JsonSerializer.Deserialize<Manifest>(json, AnnotationSerializer.Options) : null;
+            }
+            catch (Exception ex) when (ex is JsonException or NotSupportedException)
+            {
+                throw new InvalidDataException("As anotações deste arquivo não puderam ser lidas. " +
+                    "Se ele foi salvo por uma versão mais nova do ShotMark, atualize o programa para abri-lo.", ex);
+            }
             if (manifest != null)
             {
                 if (!string.IsNullOrEmpty(manifest.Id)) doc.Id = manifest.Id;
