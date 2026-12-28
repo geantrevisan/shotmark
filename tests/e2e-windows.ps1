@@ -181,6 +181,37 @@ try {
     Start-Sleep 1; Shot '08-texto'
   }
 
+  # The card shown after copying: its buttons work even with the tooltip open, near the bottom of the screen.
+  function Cards { @(Wins | Where-Object { $_.Class -like 'Avalonia*' -and $_.W -lt 500 -and $_.H -lt 260 -and $_.H -gt 60 -and $_.Y -gt $screen.Height / 2 }) }
+  Wait { (Cards).Count -eq 0 } 15000 | Out-Null
+  [Ui]::Press($PRINT); Wait { (Overlays).Count -eq 1 } | Out-Null; Start-Sleep -Milliseconds 400
+  Select-Area; [Ui]::Press($CTRL, $C)
+  $ok = Wait { (Cards).Count -ge 1 }
+  Check $ok 'o cartão aparece depois de copiar'
+  if ($ok) {
+    Start-Sleep 1; $k = (Cards)[0]
+    [Ui]::SetCursorPos($k.X + [int]($k.W * 0.15), $k.Y + [int]($k.H * 0.75)) | Out-Null; Start-Sleep -Milliseconds 200
+    [Ui]::SetCursorPos($k.X + [int]($k.W * 0.15), $k.Y + [int]($k.H * 0.80)) | Out-Null; Start-Sleep -Milliseconds 1500
+    Shot '08b-cartao-com-dica'
+    [Ui]::Click($k.X + [int]($k.W * 0.15), $k.Y + [int]($k.H * 0.80))
+    $ok = Wait { (Editors).Count -ge 1 } 10000
+    Check $ok 'Editar no cartão abre o editor, com a dica do botão aberta'
+    if ($ok) {
+      Start-Sleep 2; $e = (Editors)[0]
+      [Ui]::Click($e.X + [int]($e.W / 2), $e.Y + [int]($e.H / 2)); Start-Sleep -Milliseconds 300
+      [Ui]::Press($CTRL, 0xBC) # Ctrl+, opens the settings, if there is such a key
+      function Settings { @(Wins | Where-Object { $_.Title -like 'Configura*' }) }
+      if (-not (Wait { (Settings).Count -eq 1 } 1500)) { [Ui]::Click($e.X + $e.W - 28, $e.Y + 52) }
+      $ok = Wait { (Settings).Count -eq 1 }
+      Start-Sleep 1; Shot '08c-configuracoes'
+      Check $ok 'as Configurações abrem'
+      [Ui]::Press($ESC)
+      Check (Wait { (Settings).Count -eq 0 }) 'Esc fecha as Configurações'
+      [Ui]::PostMessage($e.Handle, 0x10, 0, 0) | Out-Null
+      Check (Wait { (Editors).Count -eq 0 }) 'o editor aberto pelo cartão fecha'
+    }
+  }
+
   # A real recording, stopped with Print Screen.
   function LogCount([string]$text) { @(Select-String -Path $log -Pattern $text -SimpleMatch).Count }
   foreach ($kind in @(@{ Key = $V; Ext = 'mp4' }, @{ Key = $G; Ext = 'gif' })) {
