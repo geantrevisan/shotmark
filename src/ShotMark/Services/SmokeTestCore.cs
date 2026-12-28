@@ -262,7 +262,11 @@ namespace ShotMark.Services
             foreach (string name in new[] { whole, cut }) File.SetLastWriteTimeUtc(name + ".tmp", DateTime.UtcNow.AddMinutes(-10));
 
             var recovered = Library.RecoverLeftovers();
-            expect(recovered.Count == 1 && recovered[0] == whole && File.Exists(whole), "Recuperar: o arquivo completo deveria voltar à biblioteca");
+            bool back = recovered.Count == 1 && recovered[0] == whole && File.Exists(whole);
+            string found = back ? "" : $" (voltaram: {string.Join(", ", recovered)}; na pasta: " +
+                string.Join(", ", new DirectoryInfo(Library.Folder).GetFiles().Select(f => $"{f.Name} {f.Length} bytes {f.LastWriteTimeUtc:HH:mm:ss}")) +
+                $"; agora {DateTime.UtcNow:HH:mm:ss}; pendente: {DocumentStore.IsPending(whole)})";
+            expect(back, "Recuperar: o arquivo completo deveria voltar à biblioteca" + found);
             expect(Directory.GetFiles(Library.Folder, "*.tmp").Length == 0, "Recuperar: sobrou .tmp");
         }
 
