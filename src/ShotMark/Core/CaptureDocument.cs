@@ -115,6 +115,16 @@ namespace ShotMark.Core
             lock (Gate) return Pending.Exists(p => string.Equals(p.Path, path, StringComparison.OrdinalIgnoreCase));
         }
 
+        /// <summary>Files whose last write failed. Their documents are still in memory and will be written there later.</summary>
+        private static readonly HashSet<string> Unwritten = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>True when the name belongs to a document, even if the file is not on disk: a new capture must not take it.</summary>
+        internal static bool IsClaimed(string path)
+        {
+            lock (Gate) if (Unwritten.Contains(path)) return true;
+            return IsPending(path);
+        }
+
         /// <summary>Waits for every queued file to be on disk (before exiting, or before reading a file just saved).</summary>
         public static void FlushPending(int timeoutMs = 20000)
         {
@@ -156,15 +166,22 @@ namespace ShotMark.Core
                 Pending.Add(write);
                 return _lastWrite = _lastWrite.ContinueWith(_ =>
                 {
+                    bool done = false;
                     try
                     {
                         Write(write);
+                        done = true;
                     }
                     finally
                     {
                         write.Preview?.Dispose();
                         write.Image = write.Preview = null; // the finished task stays referenced: don't keep the capture alive
-                        lock (Gate) Pending.Remove(write);
+                        lock (Gate)
+                        {
+                            Pending.Remove(write);
+                            if (done) Unwritten.Remove(path);
+                            else Unwritten.Add(path);
+                        }
                     }
                 }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
             }
@@ -217,9 +234,14 @@ namespace ShotMark.Core
             new ConcurrentDictionary<string, (string, DateTime)>(StringComparer.OrdinalIgnoreCase);
 
         /// <summary>The edits in the copy of this file were saved somewhere else: the copy goes away, after the queued writes.</summary>
-        internal static void ForgetCopy(string path)
+        internal static void ForgetCopy(string path) => AfterWrites(() => DropCopy(path));
+
+        /// <summary>The user chose to stay with the copy: it is a capture of its own now, and later saves of the file leave it alone.</summary>
+        internal static void KeepCopy(string path) => AfterWrites(() => Copies.TryRemove(path, out _));
+
+        private static void AfterWrites(Action action)
         {
-            lock (Gate) _lastWrite = _lastWrite.ContinueWith(_ => DropCopy(path), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+            lock (Gate) _lastWrite = _lastWrite.ContinueWith(_ => action(), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
         }
 
         /// <summary>The same copy is reused while the file stays blocked, instead of leaving one per attempt.</summary>

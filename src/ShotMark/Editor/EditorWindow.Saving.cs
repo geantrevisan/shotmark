@@ -192,6 +192,7 @@ namespace ShotMark.Editor
                     case SaveFailedChoice.Later:
                         return false;
                     case SaveFailedChoice.Discard:
+                        if (doc.FilePath != null) DocumentStore.KeepCopy(doc.FilePath);
                         if (open)
                         {
                             _dirty = false;

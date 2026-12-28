@@ -1092,7 +1092,7 @@ namespace ShotMark
                 // An edit saves it anew, unless one is already being written.
                 if (doc.FilePath != null && !DocumentStore.IsPending(doc.FilePath) && !File.Exists(doc.FilePath)) doc.FilePath = null;
                 _editor?.SaveFailed(doc, ex); // the editor tries again and does not let the capture go
-                problem = "Não foi possível salvar na biblioteca: " + ex.Message;
+                problem = "Não foi possível salvar na biblioteca: " + EditorWindow.Explain(ex);
             }
 
             string? exported = null;

@@ -183,8 +183,14 @@ namespace ShotMark.Services
             DocumentStore.ForgetCopy(path);
             DocumentStore.FlushPending();
             expect(!File.Exists(copy), "Salvar em outro lugar: a cópia deveria sair");
+            // "Manter só a cópia": a later save of the file must not take those edits away.
+            try { await DocumentStore.SaveAsync(doc, path); }
+            catch (SavedToCopyException ex) { copy = ex.CopyPath; }
+            DocumentStore.KeepCopy(path);
             Directory.Delete(path, recursive: true);
             await DocumentStore.SaveAsync(doc, path);
+            expect(File.Exists(copy), "Manter só a cópia: a cópia saiu");
+            File.Delete(copy!);
 
             // The user worked on the copy meanwhile: the next edits go to another one.
             File.Delete(path);
@@ -220,6 +226,21 @@ namespace ShotMark.Services
                 await again;
                 expect(!File.Exists(held), "Salvar com o arquivo sendo lido por um instante: deveria funcionar");
             }
+
+            // A capture that could not be written yet keeps its name: the next one would be replaced by its retry.
+            string pattern = AppSettings.Current.FileNamePattern;
+            AppSettings.Current.FileNamePattern = "sem hora";
+            string wanted = Library.NewPath();
+            Directory.CreateDirectory(wanted + ".tmp");
+            bool refused = false;
+            try { await DocumentStore.SaveAsync(NewDocument(), wanted); }
+            catch (Exception) { refused = true; }
+            expect(refused && Library.NewPath() != wanted, "Nome da captura: o de uma captura ainda não gravada foi dado a outra");
+            Directory.Delete(wanted + ".tmp");
+            await DocumentStore.SaveAsync(NewDocument(), wanted);
+            File.Delete(wanted);
+            expect(Library.NewPath() == wanted, "Nome da captura: continuou reservado depois de gravada");
+            AppSettings.Current.FileNamePattern = pattern;
 
             // Freed after a moment: no copy at all.
             File.Delete(path);
