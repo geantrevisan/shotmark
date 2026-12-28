@@ -188,7 +188,7 @@ namespace ShotMark.Services
                 if (_grabs == FailOnceAt) throw new InvalidOperationException("falha passageira (simulação)");
                 int off = (int)Math.Round(Offset());
                 var bytes = new byte[W * 4 * View];
-                var px = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>(bytes);
+                var px = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>(bytes.AsSpan());
                 _px.AsSpan(off * W, W * View).CopyTo(px);
 
                 if (LazyMs > 0)
