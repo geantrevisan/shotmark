@@ -77,6 +77,16 @@ function Wait([scriptblock]$cond, [int]$ms = 6000) {
   while ($sw.ElapsedMilliseconds -lt $ms) { if (& $cond) { return $true }; Start-Sleep -Milliseconds 25 }
   return [bool](& $cond)
 }
+# Windows lets one program at a time use the clipboard: while ShotMark is writing to it, reading fails and has to be retried.
+function Clip([scriptblock]$use) {
+  for ($n = 1; ; $n++) {
+    try { return (& $use) }
+    catch [System.Management.Automation.MethodInvocationException] {
+      if ($n -ge 20 -or $_.Exception.InnerException -isnot [System.Runtime.InteropServices.ExternalException]) { throw }
+      Start-Sleep -Milliseconds 100
+    }
+  }
+}
 function Wins { [Ui]::Windows($script:app.Id) }
 function Overlays { @(Wins | Where-Object { $_.W -ge $screen.Width -and $_.H -ge $screen.Height }) }
 function Editors { @(Wins | Where-Object { $_.Title -like '*ShotMark*' -and $_.W -gt 400 -and $_.W -lt ($screen.Width + 40) -and $_.Class -like 'Avalonia*' -and (Overlays).Handle -notcontains $_.Handle }) }
@@ -108,11 +118,11 @@ try {
   Check (Wait { (Overlays).Count -eq 1 }) 'Print Screen abre a seleção'
   Start-Sleep -Milliseconds 600; Shot '02-selecao'
   Select-Area; Shot '03-barra-de-acoes'
-  [System.Windows.Forms.Clipboard]::Clear()
+  (Clip { [System.Windows.Forms.Clipboard]::Clear() })
   $before = (Captures).Count
   [Ui]::Press($CTRL, $C)
-  Check (Wait { [System.Windows.Forms.Clipboard]::ContainsImage() }) 'Ctrl+C coloca a imagem na área de transferência'
-  $img = [System.Windows.Forms.Clipboard]::GetImage()
+  Check (Wait { (Clip { [System.Windows.Forms.Clipboard]::ContainsImage() }) }) 'Ctrl+C coloca a imagem na área de transferência'
+  $img = (Clip { [System.Windows.Forms.Clipboard]::GetImage() })
   if ($img) {
     $img.Save("$Out\04-colado.png")
     $p = ([System.Drawing.Bitmap]$img)
@@ -164,10 +174,10 @@ try {
   $ocr = & powershell -NoProfile -Command '[Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime]::AvailableRecognizerLanguages.Count'
   Write-Host "idiomas de OCR: $ocr"
   if ([int]$ocr -gt 0) {
-    [System.Windows.Forms.Clipboard]::Clear()
+    (Clip { [System.Windows.Forms.Clipboard]::Clear() })
     [Ui]::Press($PRINT); Wait { (Overlays).Count -eq 1 } | Out-Null; Start-Sleep -Milliseconds 400
     [Ui]::Drag(542, 112, 690, 200); Start-Sleep -Milliseconds 400; [Ui]::Press($T)
-    Check (Wait { [System.Windows.Forms.Clipboard]::GetText() -match 'TESTE' } 15000) "Texto copia o texto da tela ('$([System.Windows.Forms.Clipboard]::GetText())')"
+    Check (Wait { (Clip { [System.Windows.Forms.Clipboard]::GetText() }) -match 'TESTE' } 15000) "Texto copia o texto da tela ('$((Clip { [System.Windows.Forms.Clipboard]::GetText() }))')"
     Start-Sleep 1; Shot '08-texto'
   }
 
