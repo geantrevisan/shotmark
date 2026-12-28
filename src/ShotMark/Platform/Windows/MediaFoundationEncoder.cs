@@ -78,6 +78,7 @@ namespace ShotMark.Platform.Windows
             if (_finished) return;
             _finished = true;
             _queue.CompleteAdding();
+            _firstFrame.TrySetResult();
             _transcode.GetAwaiter().GetResult();
             _completed = true;
         }
@@ -171,6 +172,7 @@ namespace ShotMark.Platform.Windows
 
         private void OnSampleRequested(MediaStreamSource sender, MediaStreamSourceSampleRequestedEventArgs args)
         {
+            _ready.TrySetResult(); // if it already asks for samples while still preparing, it waits for the recording to begin
             var request = args.Request;
             var deferral = request.GetDeferral();
             Task.Run(() =>

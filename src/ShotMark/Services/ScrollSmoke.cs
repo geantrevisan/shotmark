@@ -79,6 +79,7 @@ namespace ShotMark.Services
             checks.Add(() => CheckPartial(Fail, "tabela, roda maior que a área", new Page(Table(5000, 28, zebra: true)) { View = 300, Notch = 336 }, ScrollEnd.LostTrack, 300));
             checks.Add(() => CheckPartial(Fail, "área que não rola", new Page(Article(500, 21)) { View = 500, Notch = 100 }, ScrollEnd.NotScrolled, 500));
             checks.Add(() => CheckPartial(Fail, "tela bloqueada no meio", new Page(Article(5000, 22)) { View = 800, Notch = 100, FailAfter = 14 }, ScrollEnd.ScreenLost, 801));
+            checks.Add(() => Check(Fail, "uma falha passageira", new Page(Article(4000, 25)) { View = 800, Notch = 100, FailOnceAt = 9 }));
             checks.Add(() => CheckPartial(Fail, "página sem fim", new Page(Article(40000, 23)) { View = 1000, Notch = 100 }, ScrollEnd.TooLong, 32000));
 
             await Parallel.ForEachAsync(checks, async (check, _) => await check());
@@ -131,7 +132,7 @@ namespace ShotMark.Services
         {
             private readonly uint[] _px;
             public readonly int Height;
-            public int View, Header, Footer, SmoothMs, LagMs, Hover, LazyMs, Floating, Animated, Panel, Scrollbar, Noise, FailAfter;
+            public int View, Header, Footer, SmoothMs, LagMs, Hover, LazyMs, Floating, Animated, Panel, Scrollbar, Noise, FailAfter, FailOnceAt;
             public double Notch;
             public Action<int>? OnGrab;
             private double _now, _from, _target, _startedAt = -1e9;
@@ -183,6 +184,7 @@ namespace ShotMark.Services
                 _grabs++;
                 OnGrab?.Invoke(_grabs);
                 if (FailAfter > 0 && _grabs > FailAfter) throw new InvalidOperationException("tela bloqueada (simulação)");
+                if (_grabs == FailOnceAt) throw new InvalidOperationException("falha passageira (simulação)");
                 int off = (int)Math.Round(Offset());
                 var bytes = new byte[W * 4 * View];
                 var px = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>(bytes);

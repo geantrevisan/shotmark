@@ -22,7 +22,7 @@ namespace ShotMark.Capture
     ///
     /// A frame that cannot be grabbed is not the end: Windows refuses it while the UAC prompt or the lock
     /// screen is up. The recorder keeps trying, with the clock stopped meanwhile. When it really has to end by
-    /// itself (the encoder failed), <see cref="EndedByItself"/> tells the app, which must then stop it.
+    /// itself (the encoder failed, the screen never came back), <see cref="EndedByItself"/> tells the app, which must then stop it.
     /// </summary>
     public sealed class ScreenRecorder
     {
@@ -72,6 +72,8 @@ namespace ShotMark.Capture
         public bool EndedByItself => _captureError != null || _encodeTask.IsFaulted;
         /// <summary>Why no more frames could be grabbed. The file has everything up to that moment.</summary>
         public Exception? CaptureError => _captureError;
+        /// <summary>How long the screen may be out of reach before the recording ends with what it has. A locked screen can take minutes.</summary>
+        internal TimeSpan GiveUpAfter { get; set; } = TimeSpan.FromMinutes(10);
         /// <summary>The size of the video when the encoder could not take the area at its full size.</summary>
         public PixelSize? ReducedTo { get; private set; }
 
@@ -201,6 +203,7 @@ namespace ShotMark.Capture
 
                     if (IsPaused)
                     {
+                        failing?.Restart(); // nobody tried to read the screen meanwhile
                         Thread.Sleep(25);
                         continue;
                     }
@@ -211,7 +214,8 @@ namespace ShotMark.Capture
                     {
                         bytes = platform.CaptureScreen(_area, _cursor);
                     }
-                    catch (Exception ex)
+                    // The user refused it in a dialog of the system: trying again would only bring the dialog back.
+                    catch (Exception ex) when (ex is not OperationCanceledException)
                     {
                         if (failing == null)
                         {
@@ -219,6 +223,8 @@ namespace ShotMark.Capture
                             failing = Stopwatch.StartNew();
                         }
                         if (!_anyFrame && failing.Elapsed > TimeSpan.FromSeconds(5)) throw; // it never worked
+                        if (failing.Elapsed > GiveUpAfter)
+                            throw new InvalidOperationException($"A tela ficou inacessível por mais de {GiveUpAfter.TotalMinutes:0} minutos.", ex);
                         // The last picture stays for a moment and then the clock waits: no long frozen stretch in the video.
                         if (failing.Elapsed > TimeSpan.FromSeconds(2)) _clock.Interrupted = true;
                         Thread.Sleep(150);

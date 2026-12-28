@@ -968,7 +968,7 @@ namespace ShotMark
                 else
                 {
                     // The bar would be in the image. Say how to stop, and take the notice away before starting.
-                    Toast.Show("A captura com rolagem vai começar. Para parar antes do fim, use " + StopKeys() + ".");
+                    Toast.Show("A captura com rolagem vai começar." + (StopKeys() is string key ? $" Para parar antes do fim, use {key}." : ""));
                     await Task.Delay(2500);
                     if (Toast.Hide()) await Task.Delay(250);
                 }
@@ -1018,8 +1018,13 @@ namespace ShotMark
             return task;
         }
 
-        /// <summary>The key that stops what has no control bar on the screen.</summary>
-        private string StopKeys() => _printHookActive || Settings.RegionHotkey.IsEmpty ? "Print Screen" : Settings.RegionHotkey.ToString();
+        /// <summary>The key that stops what has no control bar on the screen; null when no hotkey works (Wayland, or all taken).</summary>
+        private string? StopKeys()
+        {
+            if (_printHookActive) return "Print Screen";
+            string key = Settings.RegionHotkey.ToString();
+            return Settings.RegionHotkey.IsEmpty || _hotkeys == null || _takenHotkeys.Exists(t => t.Hotkey.ToString() == key) ? null : key;
+        }
 
         private async void StartRecording(PixelRect area, bool gif, bool minimizeEditor = true)
         {
@@ -1041,23 +1046,24 @@ namespace ShotMark
                 while (File.Exists(path)) path = Path.Combine(folder, $"{baseName} ({i++}){ext}");
 
                 // The encoder starts during the countdown. If it cannot, it mostly fails at once: then don't even count.
-                _preparing = ScreenRecorder.PrepareAsync(area, Settings.RecordFps, Settings.RecordCursor, gif, path);
-                await Task.WhenAny(_preparing, Task.Delay(250));
-                if (_preparing.IsFaulted) await _preparing;
+                var preparing = _preparing = ScreenRecorder.PrepareAsync(area, Settings.RecordFps, Settings.RecordCursor, gif, path);
+                await Task.WhenAny(preparing, Task.Delay(250));
+                if (preparing.IsFaulted) await preparing;
 
                 if (minimizeEditor && _editor?.IsVisible == true) _editor.WindowState = WindowState.Minimized;
-                bool showBar = FloatingBar.CanShow(area);
+                // Without a hotkey, a bar that shows in the recording is better than a recording that cannot be stopped.
+                bool showBar = FloatingBar.CanShow(area) || StopKeys() == null;
                 if (!showBar)
                 {
                     // Where the system cannot leave windows out of the picture (Linux) and there is no room beside the area.
                     Toast.Show("A barra de controle não aparece porque sairia na gravação. " +
-                               $"Para parar, use {StopKeys()}" + (_tray != null ? " ou Parar gravação, no menu da bandeja." : "."), warning: true);
+                               $"Para parar, use {StopKeys()}" + (_tray != null ? " ou o item \"Parar gravação\" no menu da bandeja." : "."), warning: true);
                 }
                 await Countdown.RunAsync(3);
                 if (!showBar && Toast.Hide()) await Task.Delay(250);
 
-                var recorder = await _preparing;
-                if (_exiting) return;
+                var recorder = await preparing;
+                if (_exiting || _preparing == null) return; // leaving: already discarded
 
                 if (RecordingFrame.CanShow(area))
                 {
@@ -1094,6 +1100,7 @@ namespace ShotMark
             }
             catch (VideoUnavailableException ex)
             {
+                CloseRecordingUi();
                 noVideo = ex.Message;
             }
             catch (Exception ex)

@@ -288,12 +288,12 @@ namespace ShotMark.Capture
         private static async Task<ScrollFrame> SettleAsync(IScrollSurface surface, ScrollFrame? before, int w, int h, int edge)
         {
             if (before != null) await surface.Wait(120);
-            byte[] a = await Task.Run(surface.Grab);
+            byte[] a = await GrabAsync(surface);
             int small = 0, idle = 0;
             for (int i = 0; i < 14; i++)
             {
                 await surface.Wait(90);
-                byte[] b = await Task.Run(surface.Grab);
+                byte[] b = await GrabAsync(surface);
                 int changed = ChangedRows(a, b, w, h);
                 a = b;
                 if (changed == 0)
@@ -306,6 +306,22 @@ namespace ShotMark.Capture
                 if (small >= 5) break;
             }
             return await Task.Run(() => new ScrollFrame(a, w, h, edge));
+        }
+
+        /// <summary>A single failed grab is not worth ending the capture for; when it keeps failing, the caller delivers what it has.</summary>
+        private static async Task<byte[]> GrabAsync(IScrollSurface surface)
+        {
+            for (int attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    return await Task.Run(surface.Grab);
+                }
+                catch (Exception ex) when (attempt < 4 && ex is not OperationCanceledException)
+                {
+                    await surface.Wait(250);
+                }
+            }
         }
 
         private static int ChangedRows(byte[] a, byte[] b, int w, int h)

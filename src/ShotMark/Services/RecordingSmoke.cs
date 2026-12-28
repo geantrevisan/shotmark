@@ -212,6 +212,29 @@ namespace ShotMark.Services
                     Expect(error != null && error.Contains("disco cheio"), "Gravação: parar deveria dizer por que falhou");
                 }
 
+                async Task ScreenIsGone()
+                {
+                    int n = 0;
+                    var encoder = new FakeEncoder();
+                    var rec = await Prepare(600, "perdida.mp4", () => n < 5 ? Picture(n++) : throw new InvalidOperationException("acesso negado (simulação)"), encoder);
+                    rec.GiveUpAfter = TimeSpan.FromSeconds(1);
+                    rec.Begin();
+                    for (int i = 0; i < 60 && !rec.EndedByItself; i++) await Task.Delay(50);
+                    Expect(rec.EndedByItself && rec.CaptureError != null, "Gravação: deveria desistir quando a tela não volta");
+                    await rec.StopAsync();
+                    Expect(encoder.Finished && encoder.Frames == 5, "Gravação: deveria guardar o que foi gravado antes de desistir");
+                }
+
+                async Task UserRefuses()
+                {
+                    int n = 0;
+                    var rec = await Prepare(700, "recusada.mp4", () => { n++; throw new OperationCanceledException("recusada (simulação)"); }, new FakeEncoder());
+                    rec.Begin();
+                    for (int i = 0; i < 40 && !rec.EndedByItself; i++) await Task.Delay(50);
+                    Expect(rec.EndedByItself && n == 1, $"Gravação: recusada pelo usuário e tentada {n} vezes");
+                    try { await rec.StopAsync(); Expect(false, "Gravação: sem nenhuma imagem deveria dar erro"); } catch (InvalidOperationException) { }
+                }
+
                 async Task EncoderMissing()
                 {
                     var broken = new FakeEncoder { Ready = Task.FromException(new InvalidOperationException("sem codec (simulação)")) };
@@ -253,7 +276,7 @@ namespace ShotMark.Services
                     Expect(Math.Abs(ms - rec.Elapsed.TotalMilliseconds) <= 20 && ms < 1600, $"Gravação: GIF parado de {rec.Elapsed.TotalMilliseconds:0} ms dura {ms} ms");
                 }
 
-                await Task.WhenAll(ScreenGoesAway(), EncoderFails(), EncoderMissing(), WrongSize(), StillGif());
+                await Task.WhenAll(ScreenGoesAway(), EncoderFails(), EncoderMissing(), WrongSize(), StillGif(), ScreenIsGone(), UserRefuses());
             }
             finally
             {
