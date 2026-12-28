@@ -153,8 +153,9 @@ namespace ShotMark
             else if (!Platform.SupportsGlobalHotkeys) ExplainSystemShortcuts();
 
             StartUpdateChecks();
-            if (AppSettings.LoadProblem == null) AnnounceNewVersion(); // it would take the place of the warning
-            if (HasArg(args, UpdateInstaller.FailedArgument))
+            bool updateFailed = HasArg(args, UpdateInstaller.FailedArgument);
+            if (AppSettings.LoadProblem == null && !updateFailed) AnnounceNewVersion(); // it would take the place of the warning
+            if (updateFailed)
             {
                 Notify($"A atualização não foi concluída. O ShotMark continua na versão {UpdateService.Format(UpdateService.CurrentVersion)}. " +
                        "Clique aqui para baixar a nova pela página de versões.", warning: true, onClick: () => Shell.OpenUrl(UpdateService.ReleasesPage));
@@ -677,6 +678,8 @@ namespace ShotMark
                 case PrintScreenAction.FullScreen: StartFullScreenCapture(); break;
                 default: StartRegionCapture(settle: false); break;
             }
+            // The screen grab above may have kept this thread busy for longer than the limit, with the second report waiting.
+            _lastPrintScreen = Environment.TickCount64;
         }
 
         /// <summary>Takes over Print Screen in every app (even if the system or another tool registered it).</summary>
@@ -1762,10 +1765,14 @@ namespace ShotMark
             // Updated (or coming from 1.0.0, which did not record the version).
             _hasUnseenNews = true;
             _editor?.SetNewsBadge(true);
+            if (Settings.AnnouncedVersion == currentText) return;
             var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
             timer.Tick += (_, _) =>
             {
                 timer.Stop();
+                if (!_hasUnseenNews) return; // opened meanwhile
+                Settings.AnnouncedVersion = currentText;
+                Settings.Save();
                 Notify($"O ShotMark foi atualizado para a versão {currentText}. Clique aqui para ver as novidades.",
                     onClick: () => ShowWhatsNew(justUpdated: true));
             };

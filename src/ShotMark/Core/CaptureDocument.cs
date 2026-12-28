@@ -306,7 +306,16 @@ namespace ShotMark.Core
             ImageUtil.RememberPng(image, png); // saving the edits writes the same picture back
 
             var doc = new CaptureDocument(image) { FilePath = path };
-            var manifest = json != null ? JsonSerializer.Deserialize<Manifest>(json, AnnotationSerializer.Options) : null;
+            Manifest? manifest;
+            try
+            {
+                manifest = json != null ? JsonSerializer.Deserialize<Manifest>(json, AnnotationSerializer.Options) : null;
+            }
+            catch (Exception ex) when (ex is JsonException or NotSupportedException)
+            {
+                throw new InvalidDataException("As anotações deste arquivo não puderam ser lidas. " +
+                    "Se ele foi salvo por uma versão mais nova do ShotMark, atualize o programa para abri-lo.", ex);
+            }
             if (manifest != null)
             {
                 if (!string.IsNullOrEmpty(manifest.Id)) doc.Id = manifest.Id;
@@ -318,15 +327,19 @@ namespace ShotMark.Core
         }
 
         /// <summary>Only the annotations of a project file (the picture is not read).</summary>
-        internal static List<Annotation> LoadAnnotations(string path)
+        /// <param name="createdUtc">When the capture was taken.</param>
+        internal static List<Annotation> LoadAnnotations(string path, out DateTime createdUtc)
         {
+            createdUtc = default;
             using var fs = SafeFile.OpenShared(path);
             using var zip = new ZipArchive(fs, ZipArchiveMode.Read);
             var entry = zip.GetEntry(ManifestEntry);
             if (entry == null) return new List<Annotation>();
             using var s = entry.Open();
             using var reader = new StreamReader(s, Encoding.UTF8);
-            return JsonSerializer.Deserialize<Manifest>(reader.ReadToEnd(), AnnotationSerializer.Options)?.Annotations ?? new List<Annotation>();
+            var manifest = JsonSerializer.Deserialize<Manifest>(reader.ReadToEnd(), AnnotationSerializer.Options);
+            createdUtc = manifest?.CreatedUtc ?? default;
+            return manifest?.Annotations ?? new List<Annotation>();
         }
 
         /// <summary>True for a whole project file (not one cut short while it was being written).</summary>

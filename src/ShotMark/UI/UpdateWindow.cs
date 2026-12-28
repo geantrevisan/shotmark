@@ -175,7 +175,7 @@ namespace ShotMark.UI
                 _status.Text = _info.IsInstaller ? "Abrindo o instalador…" : "Preparando…";
                 _progress.IsIndeterminate = true;
                 Log.Info($"Atualização para {_info.VersionText} iniciada ({_info.AssetName}).");
-                var setup = await UpdateService.StartInstallAsync(_info, file);
+                var setup = await UpdateService.StartInstallAsync(_info, file, _cts.Token);
                 _cts = null;
                 if (setup == null)
                 {
@@ -187,7 +187,7 @@ namespace ShotMark.UI
             }
             catch (OperationCanceledException)
             {
-                // Window closed during the download.
+                // Window closed during the download or the preparation: ShotMark stays as it is.
             }
             catch (Exception ex)
             {

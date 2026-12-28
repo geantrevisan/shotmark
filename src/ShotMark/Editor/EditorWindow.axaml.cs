@@ -163,12 +163,6 @@ namespace ShotMark.Editor
 
             UpdateUi();
             ToolHint.Text = ToolHints[EditorTool.Arrow];
-            if (!PlatformServices.Current.SupportsGlobalHotkeys)
-            {
-                EmptyHintBefore.Text = "Clique em ";
-                EmptyHintKey.Text = "Nova captura";
-                EmptyHintAfter.Text = " ou use um atalho do sistema (veja Configurações › Atalhos),";
-            }
             ApplySettings();
         }
 
@@ -203,6 +197,12 @@ namespace ShotMark.Editor
         /// <summary>The global hotkeys are the user's choice (most start empty): show the ones really in use.</summary>
         private void ShowHotkeyHints(AppSettings s)
         {
+            bool system = !PlatformServices.Current.SupportsGlobalHotkeys;
+            bool none = system || (!s.UsePrintScreenKey && s.RegionHotkey.IsEmpty);
+            EmptyHintBefore.Text = none ? "Clique em " : "Aperte ";
+            EmptyHintKey.Text = none ? "Nova captura" : s.UsePrintScreenKey ? "Print Screen" : s.RegionHotkey.ToString().Replace(" + ", "+");
+            EmptyHintAfter.Text = system ? " ou use um atalho do sistema (veja Configurações › Atalhos)," : none ? "," : " em qualquer programa,";
+
             string key = !s.FullScreenHotkey.IsEmpty ? s.FullScreenHotkey.ToString().Replace(" + ", "+")
                 : s.UsePrintScreenKey ? "Shift+Print Screen" : "";
             ToolTip.SetTip(CaptureFullButton, "Capturar todas as telas" + (key.Length > 0 ? $"  ({key})" : ""));
@@ -890,12 +890,7 @@ namespace ShotMark.Editor
             {
                 var path = ExportTempPng(FinishedImage());
                 if (path == null) return;
-                var file = await StorageProvider.TryGetFileFromPathAsync(path);
-                if (file == null) return;
-                var data = new DataTransfer();
-                data.Add(DataTransferItem.CreateFile(file));
-                var effect = await DragDrop.DoDragDropAsync(e, data, DragDropEffects.Copy);
-                if (effect != DragDropEffects.None) SetStatus("Imagem arrastada.");
+                if (await FileDrag.RunAsync(e, this, path)) SetStatus("Imagem arrastada.");
             }
             catch (Exception ex)
             {

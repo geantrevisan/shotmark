@@ -582,6 +582,7 @@ namespace ShotMark.Editor
             RaiseBefore();
             foreach (var a in Document.Annotations)
             {
+                if (sizeScale != 1.0) (a as TwoPointAnnotation)?.GrowForScaling(sizeScale, Document.Image.PixelSize);
                 if (pointMap != null) a.TransformPoints(pointMap);
                 if (Math.Abs(sizeScale - 1.0) > 0.001) a.ScaleSizes(sizeScale);
                 a.EndHandleDrag();

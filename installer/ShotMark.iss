@@ -103,13 +103,15 @@ Type: filesandordirs; Name: "{%TEMP}\.net\{#AppName}"
 
 [Code]
 var
-  SilentUpgrade, CopyStarted, CopyDone: Boolean;
+  SilentUpgrade, CopyDone: Boolean;
+  InstalledDir: String;
 
 function InitializeSetup: Boolean;
 begin
   // Verificado uma vez só, antes de este instalador gravar a própria chave de desinstalação.
   SilentUpgrade := WizardSilent and
     (RegKeyExists(HKEY_CURRENT_USER, '{#UninstallKey}') or RegKeyExists(HKEY_LOCAL_MACHINE, '{#UninstallKey}'));
+  RegQueryStringValue(HKA, '{#UninstallKey}', 'InstallLocation', InstalledDir);
   Result := True;
 end;
 
@@ -122,18 +124,19 @@ end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
-  if CurStep = ssInstall then CopyStarted := True;
   if CurStep = ssPostInstall then CopyDone := True;
 end;
 
-// A atualização fechou o ShotMark mas falhou no meio (disco cheio, antivírus): reabre a versão que ficou,
-// que avisa o usuário. Em caso de sucesso quem reabre é a seção [Run].
+// A atualização falhou (disco cheio, antivírus, Windows à espera de reinício): reabre a versão que ficou, que avisa
+// o usuário. Até a 1.2.1 o ShotMark fecha antes de o instalador começar, então vale também para falhas antes da cópia;
+// uma cópia ainda aberta ignora o aviso. Em caso de sucesso quem reabre é a seção [Run].
 procedure DeinitializeSetup;
 var
   Code: Integer;
 begin
-  if SilentUpgrade and CopyStarted and not CopyDone then
-    ExecAsOriginalUser(ExpandConstant('{app}\{#AppExe}'), '--update-failed', '', SW_SHOWNORMAL, ewNoWait, Code);
+  // A pasta vem do registro: {app} ainda não existe quando a falha é logo no início.
+  if SilentUpgrade and not CopyDone and (InstalledDir <> '') then
+    ExecAsOriginalUser(AddBackslash(InstalledDir) + '{#AppExe}', '--update-failed', '', SW_SHOWNORMAL, ewNoWait, Code);
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
