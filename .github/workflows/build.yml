@@ -76,6 +76,10 @@ jobs:
           Start-Process "$dir\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES'; Start-Sleep 15
           if (Test-Path $env:EXE) { throw 'o desinstalador deixou o executável' }
           if (-not (Test-Path "$([Environment]::GetFolderPath('MyPictures'))\ShotMark")) { throw 'a desinstalação apagou as capturas do usuário' }
+      - name: Atualizar (da versão publicada para esta, e com o app aberto)
+        if: success() || failure()
+        shell: pwsh
+        run: ./tests/update-windows.ps1 -Setup (Get-ChildItem dist/ShotMark-Setup-*.exe).FullName
       - uses: actions/upload-artifact@v4
         if: always()
         with:
