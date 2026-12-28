@@ -15,7 +15,7 @@ namespace ShotMark.Core
 
         public static void Save(CaptureDocument doc)
         {
-            if (DocumentStore.HasCopy(doc.FilePath)) return; // already kept beside the file, in the library
+            if (doc.SaveError is SavedToCopyException) return; // the last attempt left these very edits beside the file
             try
             {
                 Directory.CreateDirectory(Folder);

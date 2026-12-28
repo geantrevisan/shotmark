@@ -34,6 +34,9 @@ namespace ShotMark.Core
 
         /// <summary>What the searchable text of this capture was read from (see Services.TextIndexer); null = not read yet.</summary>
         internal (Bitmap Image, string Covers)? IndexedFrom { get; set; }
+
+        /// <summary>Why the last attempt to write the file failed (kept by the editor; only meaningful while the document is unsaved).</summary>
+        internal Exception? SaveError { get; set; }
     }
 
     /// <summary>
@@ -213,8 +216,11 @@ namespace ShotMark.Core
         private static readonly ConcurrentDictionary<string, (string Path, DateTime Written)> Copies =
             new ConcurrentDictionary<string, (string, DateTime)>(StringComparer.OrdinalIgnoreCase);
 
-        /// <summary>True when the last edits of this file are safe in a copy beside it (see <see cref="SavedToCopyException"/>).</summary>
-        internal static bool HasCopy(string? path) => path != null && Copies.TryGetValue(path, out var copy) && File.Exists(copy.Path);
+        /// <summary>The edits in the copy of this file were saved somewhere else: the copy goes away, after the queued writes.</summary>
+        internal static void ForgetCopy(string path)
+        {
+            lock (Gate) _lastWrite = _lastWrite.ContinueWith(_ => DropCopy(path), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+        }
 
         /// <summary>The same copy is reused while the file stays blocked, instead of leaving one per attempt.</summary>
         private static string CopyFor(string path)

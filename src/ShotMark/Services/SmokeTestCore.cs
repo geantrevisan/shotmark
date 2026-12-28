@@ -174,6 +174,18 @@ namespace ShotMark.Services
             await DocumentStore.SaveAsync(doc, path);
             expect(File.Exists(path) && !File.Exists(copy), "Salvar depois do bloqueio: a cópia deveria sair");
 
+            // Saved in another place instead: the copy is of no use any more.
+            File.Delete(path);
+            Directory.CreateDirectory(Path.Combine(path, "x"));
+            try { await DocumentStore.SaveAsync(doc, path); }
+            catch (SavedToCopyException ex) { copy = ex.CopyPath; }
+            expect(File.Exists(copy), "Salvar com o arquivo bloqueado de novo: deveria guardar uma cópia");
+            DocumentStore.ForgetCopy(path);
+            DocumentStore.FlushPending();
+            expect(!File.Exists(copy), "Salvar em outro lugar: a cópia deveria sair");
+            Directory.Delete(path, recursive: true);
+            await DocumentStore.SaveAsync(doc, path);
+
             // The user worked on the copy meanwhile: the next edits go to another one.
             File.Delete(path);
             Directory.CreateDirectory(Path.Combine(path, "x"));
