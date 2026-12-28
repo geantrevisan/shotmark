@@ -26,6 +26,7 @@ namespace ShotMark.UI
         public static Geometry Callout { get; } = G("M4,5 L20,5 L20,15.5 L12,15.5 L7.5,20 L7.5,15.5 L4,15.5 Z M8,9 L16,9 M8,12 L13,12");
         public static Geometry Step { get; } = G("M3.5,12 A8.5,8.5 0 1 0 20.5,12 A8.5,8.5 0 1 0 3.5,12 Z M10.5,9 L12.5,7.5 L12.5,16.5");
         public static Geometry Pixelate { get; } = G("M4,4 L9,4 L9,9 L4,9 Z M15,4 L20,4 L20,9 L15,9 Z M9.5,9.5 L14.5,9.5 L14.5,14.5 L9.5,14.5 Z M4,15 L9,15 L9,20 L4,20 Z M15,15 L20,15 L20,20 L15,20 Z");
+        public static Geometry Redact { get; } = G("M3,7.5 L21,7.5 L21,16.5 L3,16.5 Z M5,9.8 L19,9.8 M5,12 L19,12 M5,14.2 L19,14.2");
         public static Geometry Crop { get; } = G("M6,2.5 L6,18 L21.5,18 M2.5,6 L18,6 L18,21.5");
 
         public static Geometry Menu { get; } = G("M4,7 L20,7 M4,12 L20,12 M4,17 L20,17");

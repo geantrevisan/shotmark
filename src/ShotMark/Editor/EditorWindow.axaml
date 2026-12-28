@@ -206,7 +206,14 @@
                                   IsCheckedChanged="Fill_Changed" Foreground="{StaticResource FgMuted}" FontSize="12"/>
                     </StackPanel>
 
-                    <TextBlock Theme="{StaticResource Label}" Text="Opacidade"/>
+                    <StackPanel x:Name="CropPanel" Orientation="Horizontal" Margin="14,0,0,0">
+                        <Button x:Name="CropApplyButton" Theme="{StaticResource AccentButton}" Padding="12,4" FontSize="12" VerticalAlignment="Center" IsEnabled="False"
+                                Content="Aplicar" Click="CropApply_Click" ToolTip.Tip="Recortar a imagem  (Enter)"/>
+                        <Button x:Name="CropCancelButton" Theme="{StaticResource FlatButton}" Padding="12,4" Margin="6,0,0,0" FontSize="12" VerticalAlignment="Center" IsEnabled="False"
+                                Content="Cancelar" Click="CropCancel_Click" ToolTip.Tip="Descartar o recorte  (Esc)"/>
+                    </StackPanel>
+
+                    <TextBlock x:Name="OpacityLabel" Theme="{StaticResource Label}" Text="Opacidade"/>
                     <Slider x:Name="OpacitySlider" Width="90" Minimum="10" Maximum="100" Value="100" IsSnapToTickEnabled="True" TickFrequency="5"
                             VerticalAlignment="Center" ValueChanged="Opacity_Changed"/>
                     <TextBlock x:Name="OpacityText" Text="100%" Width="38" Margin="8,0,0,0" VerticalAlignment="Center" Foreground="{StaticResource FgMuted}"/>
@@ -338,10 +345,13 @@
                     <ui:Icon Data="{x:Static ui:Icons.Magnify}"/>
                 </RadioButton>
                 <Border Height="1" Background="{StaticResource LineBrush}" Margin="6,4"/>
-                <RadioButton Theme="{StaticResource ToolButton}" Tag="Pixelate" ToolTip.Tip="Pixelizar / ocultar dados  (B)">
+                <RadioButton Theme="{StaticResource ToolButton}" Tag="Redact" ToolTip.Tip="Tarja: oculta dados com segurança  (O)">
+                    <ui:Icon Data="{x:Static ui:Icons.Redact}"/>
+                </RadioButton>
+                <RadioButton Theme="{StaticResource ToolButton}" Tag="Pixelate" ToolTip.Tip="Pixelizar: cobre com um mosaico  (B)">
                     <ui:Icon Data="{x:Static ui:Icons.Pixelate}"/>
                 </RadioButton>
-                <RadioButton Theme="{StaticResource ToolButton}" Tag="Blur" ToolTip.Tip="Desfocar / embaçar uma área  (U)">
+                <RadioButton Theme="{StaticResource ToolButton}" Tag="Blur" ToolTip.Tip="Desfocar uma área: só efeito visual, não protege dados  (U)">
                     <ui:Icon Data="{x:Static ui:Icons.Blur}"/>
                 </RadioButton>
                 <RadioButton Theme="{StaticResource ToolButton}" Tag="Spotlight" ToolTip.Tip="Holofote: escurece tudo fora da área  (G)">

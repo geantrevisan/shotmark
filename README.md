@@ -171,8 +171,10 @@ O ShotMark fica na bandeja do sistema (ícone azul).
 | Texto | T |
 | Balão de texto | C |
 | Passos numerados | N |
-| Pixelizar (ocultar dados) | B |
-| Recortar | X |
+| Tarja (a forma mais segura de ocultar dados) | O |
+| Pixelizar (mosaico que não usa os dados escondidos) | B |
+| Desfocar (só efeito visual, não protege dados) | U |
+| Recortar (Enter aplica, Esc cancela) | X |
 
 Outros atalhos:
 - **Ctrl+Z / Ctrl+Y**: desfazer / refazer

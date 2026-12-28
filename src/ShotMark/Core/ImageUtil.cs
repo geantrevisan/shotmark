@@ -177,15 +177,10 @@ namespace ShotMark.Core
         public static Bitmap Flatten(Bitmap image, IEnumerable<Annotation> annotations)
         {
             int w = image.PixelSize.Width, h = image.PixelSize.Height;
-            var ctx = new RenderContext { BaseImage = image };
             var rtb = new RenderTargetBitmap(new PixelSize(w, h), Dpi);
             using (var dc = rtb.CreateDrawingContext())
             {
-                dc.DrawImage(image, new Rect(0, 0, w, h));
-                foreach (var a in annotations)
-                {
-                    if (a.Visible) a.Draw(dc, ctx);
-                }
+                new RenderContext(image, annotations).DrawAll(dc);
             }
             return rtb;
         }
@@ -285,17 +280,12 @@ namespace ShotMark.Core
             int w = image.PixelSize.Width, h = image.PixelSize.Height;
             double scale = Math.Min(1.0, (double)maxSize / Math.Max(w, h));
             var size = new PixelSize(Math.Max(1, (int)Math.Round(w * scale)), Math.Max(1, (int)Math.Round(h * scale)));
-            var ctx = new RenderContext { BaseImage = image };
             var rtb = new RenderTargetBitmap(size, Dpi);
             using (var dc = rtb.CreateDrawingContext())
             using (dc.PushRenderOptions(new RenderOptions { BitmapInterpolationMode = BitmapInterpolationMode.HighQuality }))
             using (dc.PushTransform(Matrix.CreateScale((double)size.Width / w, (double)size.Height / h)))
             {
-                dc.DrawImage(image, new Rect(0, 0, w, h));
-                foreach (var a in annotations)
-                {
-                    if (a.Visible) a.Draw(dc, ctx);
-                }
+                new RenderContext(image, annotations).DrawAll(dc);
             }
             return rtb;
         }
@@ -383,7 +373,7 @@ namespace ShotMark.Core
 
         /// <summary>
         /// One area of the image reduced to <paramref name="width"/> × <paramref name="height"/> pixels, each the
-        /// average of the block it replaces (the building block of pixelate and blur).
+        /// average of the block it replaces (the first half of the blur effect).
         /// </summary>
         public static Bitmap Downsample(Bitmap image, PixelRect area, int width, int height)
         {

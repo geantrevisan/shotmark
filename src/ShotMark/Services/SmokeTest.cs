@@ -15,6 +15,7 @@ using Avalonia.Threading;
 using Avalonia.VisualTree;
 using ShotMark.Capture;
 using ShotMark.Core;
+using ShotMark.Editor;
 using ShotMark.Platform;
 using ShotMark.UI;
 
@@ -240,7 +241,7 @@ namespace ShotMark.Services
                 Expect(AnnotationSerializer.Serialize(loaded.Annotations) == AnnotationSerializer.Serialize(doc.Annotations), "Load: o conteúdo das anotações mudou");
                 Expect(ImageUtil.ToBgra(loaded.Image).AsSpan().SequenceEqual(ImageUtil.ToBgra(doc.Image)), "Load: a imagem mudou");
                 var types = loaded.Annotations.Select(a => a.GetType()).Distinct().Count();
-                Expect(types == 12, $"Load: {types} tipos de anotação em vez de 12");
+                Expect(types == 13, $"Load: {types} tipos de anotação em vez de 13");
 
                 var preview = DocumentStore.LoadPreview(path, 160);
                 Expect(preview != null && preview.PixelSize.Width == 160, "LoadPreview: largura");
@@ -381,8 +382,8 @@ namespace ShotMark.Services
                 Expect(Fonts.InstalledFamilies.Count > 0, "Fonts: nenhuma fonte instalada encontrada");
 
                 var history = new EditHistory();
-                history.Push(new EditorSnapshot(baseImage, "[]"));
-                Expect(history.CanUndo && history.Undo(new EditorSnapshot(flat, "[1]"))!.AnnotationsJson == "[]" && history.CanRedo, "EditHistory");
+                history.Push(new EditorSnapshot(baseImage, Array.Empty<Annotation>()));
+                Expect(history.CanUndo && history.Undo(new EditorSnapshot(flat, doc.Annotations))!.RestoreAnnotations().Count == 0 && history.CanRedo, "EditHistory");
 
                 var platform = new NullPlatform();
                 Expect(platform.Monitors.Count > 0 && platform.VirtualScreen.Width > 0, "NullPlatform: monitores");
@@ -405,6 +406,8 @@ namespace ShotMark.Services
             });
 
             await StepAsync("núcleo e arquivos", () => SmokeTestCore.RunAsync(Out("nucleo"), Expect));
+            Step("ocultação de dados", () => CheckRedaction(baseImage, Expect));
+            Step("gestos do editor", () => CheckEditorGestures(baseImage, Expect, Out));
 
             // ---- optional sample from the Windows version ---------------------------------
             string? sample = samplePath ?? (File.Exists(Out("sample.smk")) ? Out("sample.smk") : null);
@@ -550,6 +553,326 @@ namespace ShotMark.Services
             rtb.Save(path);
         }
 
+        // ---- annotations -----------------------------------------------------------------
+
+        /// <summary>
+        /// The picture must be the same whatever the covered pixels are, with every effect that could show them.
+        /// </summary>
+        private static void CheckRedaction(Bitmap image, Action<bool, string> expect)
+        {
+            int w = image.PixelSize.Width, h = image.PixelSize.Height;
+            var area = new Rect(400.4, 310.6, 120.3, 60.2);
+            var px = Geo.ToPixelRect(area);
+            var other = ImageUtil.ToBgra(image);
+            var random = new Random(7);
+            for (int y = px.Y; y < px.Bottom; y++)
+            {
+                for (int x = px.X; x < px.Right; x++)
+                {
+                    for (int c = 0; c < 3; c++) other[(y * w + x) * 4 + c] = (byte)random.Next(256);
+                }
+            }
+            var changed = ImageUtil.FromBgra(other, w, h);
+
+            T Over<T>(T a, double grow = 0) where T : TwoPointAnnotation
+            {
+                var r = area.Inflate(grow);
+                a.X1 = r.Right; a.Y1 = r.Bottom; a.X2 = r.X; a.Y2 = r.Y; // drawn backwards on purpose
+                return a;
+            }
+            bool Same(params Annotation[] layers) =>
+                ImageUtil.ToBgra(ImageUtil.Flatten(image, AnnotationSerializer.Clone(layers.ToList()))).AsSpan()
+                    .SequenceEqual(ImageUtil.ToBgra(ImageUtil.Flatten(changed, AnnotationSerializer.Clone(layers.ToList()))));
+
+            var covers = new Func<Annotation>[]
+            {
+                () => Over(new RedactAnnotation { Opacity = 0.2, ColorHex = "#40FF0000" }),
+                () => Over(new PixelateAnnotation { Opacity = 0.2, Seed = 5 }),
+                () => Over(new PixelateAnnotation { BlockSize = 30 }), // file of an older version: no seed
+                () => Over(new RectangleAnnotation { Filled = true, Thickness = 2 }),
+            };
+            expect(!Same(), "Ocultação: o teste não detecta diferença nenhuma");
+            expect(!Same(Over(new BlurAnnotation())), "Desfoque: deveria depender da imagem");
+            foreach (var cover in covers)
+            {
+                string name = cover().TypeName;
+                var lens = Over(new MagnifyAnnotation(), 30);
+                var blur = Over(new BlurAnnotation { Strength = 4 }, 9);
+                expect(Same(cover()), $"{name}: o resultado depende dos dados escondidos");
+                expect(Same(cover(), lens), $"{name}: a lupa por cima mostra os dados");
+                expect(Same(lens, cover()), $"{name}: a lupa por baixo mostra os dados");
+                expect(Same(cover(), blur), $"{name}: o desfoque por cima mostra os dados");
+                expect(Same(blur, cover()), $"{name}: o desfoque por baixo mostra os dados");
+                expect(Same(cover(), blur, lens), $"{name}: a lupa sobre o desfoque mostra os dados");
+                // Next to it, a second mosaic must not take its colours from what the first one hides.
+                var beside = new PixelateAnnotation { X1 = px.Right, Y1 = px.Y, X2 = px.Right + 80, Y2 = px.Bottom, Seed = 9 };
+                expect(Same(cover(), beside) && Same(beside, cover()), $"{name}: o mosaico vizinho usa os dados");
+            }
+
+            // Every partly covered pixel is painted, and with one flat colour.
+            var bar = ImageUtil.ToBgra(ImageUtil.Flatten(image, new[] { Over(new RedactAnnotation()) }));
+            bool black = true;
+            for (int y = px.Y; y < px.Bottom; y++)
+            {
+                for (int x = px.X; x < px.Right; x++) black &= BitConverter.ToUInt32(bar, (y * w + x) * 4) == 0xFF000000;
+            }
+            expect(black, "Tarja: a área não ficou toda preta");
+
+            // The mosaic is stable, still looks like one, and depends on the seed.
+            var mosaic = Over(new PixelateAnnotation { Seed = 1234 });
+            byte[] Drawn(Annotation a) => ImageUtil.ToBgra(ImageUtil.Flatten(image, new[] { a }), px);
+            var first = Drawn(mosaic);
+            expect(first.AsSpan().SequenceEqual(Drawn(AnnotationSerializer.Clone(new List<Annotation> { mosaic })[0])), "Pixelização: muda a cada vez");
+            uint Pixel(int x, int y) => BitConverter.ToUInt32(first, (y * px.Width + x) * 4);
+            expect(Pixel(0, 0) == Pixel(11, 11) && Pixel(12, 0) == Pixel(23, 11), "Pixelização: os blocos não são uniformes");
+            var tones = new HashSet<uint>();
+            for (int y = 0; y < px.Height; y += 12) for (int x = 0; x < px.Width; x += 12) tones.Add(Pixel(x, y));
+            expect(tones.Count > 30, $"Pixelização: só {tones.Count} tons");
+            mosaic.Seed++;
+            expect(!first.AsSpan().SequenceEqual(Drawn(mosaic)), "Pixelização: a semente não muda o desenho");
+            var whole = new PixelateAnnotation { X2 = w, Y2 = h, Seed = 3 };
+            expect(ImageUtil.ToBgra(ImageUtil.Flatten(image, new[] { whole })).AsSpan().SequenceEqual(ImageUtil.ToBgra(ImageUtil.Flatten(changed, new[] { whole }))),
+                "Pixelização da imagem inteira: usa os dados");
+
+            // Two spotlights light both areas and dim the rest once.
+            byte At(Bitmap b, int x, int y) => ImageUtil.ToBgra(b, new PixelRect(x, y, 1, 1))[0];
+            var one = new SpotlightAnnotation { X1 = 20, Y1 = 20, X2 = 120, Y2 = 120 };
+            var two = new SpotlightAnnotation { X1 = 200, Y1 = 20, X2 = 300, Y2 = 120 };
+            var lit = ImageUtil.Flatten(image, new[] { one, two });
+            var single = ImageUtil.Flatten(image, new[] { one });
+            expect(At(lit, 70, 70) == At(image, 70, 70) && At(lit, 250, 70) == At(image, 250, 70), "Holofotes: um escurece a área do outro");
+            expect(At(lit, 160, 200) == At(single, 160, 200) && At(lit, 160, 200) < At(image, 160, 200), "Holofotes: o fundo escureceu duas vezes");
+
+            // Resizing the image keeps the middle of the text where it belongs.
+            foreach (double factor in new[] { 0.5, 2.0 })
+            {
+                foreach (bool callout in new[] { false, true })
+                {
+                    var text = new TextAnnotation { X = 100, Y = 60, Text = "Um rótulo comprido", FontSize = 40, Callout = callout };
+                    var center = text.GetBox().Center;
+                    text.TransformPoints(p => new Point(p.X * factor, p.Y * factor));
+                    text.ScaleSizes(factor);
+                    expect(Geo.Diff(text.GetBox().Center, center * factor).Length < 0.01, $"{text.TypeName}: saiu do lugar ao redimensionar para {factor:P0}");
+                }
+            }
+
+            var ellipse = new EllipseAnnotation { X1 = 0, Y1 = 0, X2 = 200, Y2 = 100 };
+            expect(ellipse.HitTest(new Point(0, 50)) && ellipse.HitTest(new Point(100, 98)), "Elipse: o contorno não responde");
+            expect(!ellipse.HitTest(new Point(100, 50)) && !ellipse.HitTest(new Point(2, 2)), "Elipse vazada: o interior ou o canto responde");
+            ellipse.Filled = true;
+            expect(ellipse.HitTest(new Point(100, 50)) && !ellipse.HitTest(new Point(2, 2)), "Elipse preenchida: clique");
+            expect(new EllipseAnnotation { X1 = 0, Y1 = 0, X2 = 200, Y2 = 10 }.HitTest(new Point(100, 5)), "Elipse fina: clique");
+
+            var step = new StepAnnotation();
+            step.ApplyThickness(10);
+            var blurred = new BlurAnnotation();
+            blurred.ApplyThickness(20);
+            expect(step.Radius == 27 && blurred.Strength == 50 && blurred.Thickness == 20, "ApplyThickness");
+        }
+
+        /// <summary>Drives the canvas the way the mouse and the window do.</summary>
+        private static void CheckEditorGestures(Bitmap image, Action<bool, string> expect, Func<string, string> output)
+        {
+            var doc = new CaptureDocument(image);
+            var history = new EditHistory();
+            var canvas = new EditorCanvas();
+            canvas.BeforeChange += (_, _) => history.Push(new EditorSnapshot(doc.Image, doc.Annotations));
+            canvas.ChangeCancelled += (_, _) => history.CancelPush();
+            canvas.ToolRequested += (_, t) => canvas.Tool = t;
+            int locked = 0;
+            canvas.LockedLayersSkipped += (_, _) => locked++;
+            canvas.SetDocument(doc);
+
+            void Gesture(double x1, double y1, double x2, double y2)
+            {
+                canvas.Press(new Point(x1, y1));
+                canvas.Drag(new Point((x1 + x2) / 2, (y1 + y2) / 2));
+                canvas.Drag(new Point(x2, y2));
+                canvas.Release();
+            }
+            void Undo()
+            {
+                var s = history.Undo(new EditorSnapshot(doc.Image, doc.Annotations))!;
+                doc.Image = s.Image;
+                doc.Annotations = s.RestoreAnnotations();
+                canvas.SetDocument(doc);
+            }
+            int Steps()
+            {
+                int n = 0;
+                while (history.CanUndo) { Undo(); n++; }
+                return n;
+            }
+
+            // Drawn backwards, then resized by the top-left handle.
+            canvas.CurrentOpacity = 0.3;
+            canvas.Tool = EditorTool.Pixelate;
+            Gesture(500, 400, 200, 150);
+            var box = (PixelateAnnotation)doc.Annotations[0];
+            expect(box.Opacity == 1 && box.Seed != 0 && box.X1 == 200 && box.Y2 == 400, "Editor: pixelização recém-desenhada");
+            box.X1 = 500; box.Y1 = 400; box.X2 = 200; box.Y2 = 150; // as older versions saved it
+            canvas.Tool = EditorTool.Select;
+            canvas.Select(box);
+            Gesture(200, 150, 180, 130);
+            expect(box.Area == new Rect(180, 130, 320, 270), $"Editor: a alça deformou a caixa ({box.Area})");
+
+            // A click with a tremor is a click; Esc puts back a move and the redo steps.
+            Undo();
+            box = (PixelateAnnotation)doc.Annotations[0];
+            Gesture(300, 300, 301, 301);
+            expect(box.Area == new Rect(200, 150, 300, 250) && history.CanRedo, "Editor: um clique moveu a camada");
+            canvas.Press(new Point(300, 300));
+            canvas.Drag(new Point(360, 350));
+            expect(box.Area == new Rect(260, 200, 300, 250), "Editor: a camada não acompanha o mouse");
+            expect(canvas.CancelGesture() && box.Area == new Rect(200, 150, 300, 250) && history.CanRedo, "Editor: Esc não desfez o movimento");
+            canvas.Release();
+            canvas.Tool = EditorTool.Rectangle;
+            canvas.Press(new Point(10, 10));
+            canvas.Drag(new Point(90, 90));
+            expect(canvas.CancelGesture(), "Editor: Esc não cancela o desenho");
+            canvas.Release();
+            expect(doc.Annotations.Count == 1, "Editor: o desenho cancelado foi criado");
+
+            // Esc after dragging the end of a curved arrow gives the same curve back.
+            var arrow = new ArrowAnnotation { X1 = 550, Y1 = 60, X2 = 700, Y2 = 60, Curve = 40 };
+            doc.Annotations.Add(arrow);
+            canvas.Tool = EditorTool.Select;
+            canvas.Select(arrow);
+            canvas.Press(new Point(700, 60));
+            canvas.Drag(new Point(620, 200));
+            canvas.Drag(new Point(560, 220));
+            expect(canvas.CancelGesture() && arrow.X2 == 700 && arrow.Y2 == 60 && arrow.Curve == 40, $"Editor: Esc deformou a seta curva ({arrow.Curve})");
+            canvas.Release();
+
+            // A shortcut in the middle of a drag closes that drag; Esc then has nothing left to take back.
+            canvas.Press(new Point(560, 80));
+            canvas.Drag(new Point(570, 90));
+            canvas.Tool = EditorTool.Rectangle;
+            expect(!canvas.CancelGesture() && history.CanUndo && arrow.X1 == 560, "Editor: trocar de ferramenta no meio de um movimento");
+            canvas.Release();
+            Undo();
+            expect(((ArrowAnnotation)doc.Annotations[1]).X1 == 550, "Editor: desfazer o movimento interrompido");
+            doc.Annotations.RemoveAt(1);
+
+            // A whole-image effect stays selected; the next layer drawn is the one the toolbar changes.
+            var whole = new BlurAnnotation { X2 = 760, Y2 = 520, Locked = true };
+            canvas.AddLayer(whole, atBottom: true);
+            expect(ReferenceEquals(canvas.StyleTargets(true).Single(), whole), "Editor: intensidade do efeito recém-criado");
+            Gesture(600, 400, 650, 450);
+            expect(ReferenceEquals(canvas.StyleTargets(true).Single(), doc.Annotations[^1]), "Editor: a barra ainda age no efeito da imagem inteira");
+            Undo();
+            Undo();
+            box = (PixelateAnnotation)doc.Annotations[0];
+            expect(doc.Annotations.Count == 1 && locked == 0, "Editor: desfazer o efeito da imagem inteira");
+
+            // A click on one of several selected layers leaves just that one selected.
+            Gesture(20, 20, 120, 90);
+            expect(ReferenceEquals(canvas.LastCreated, doc.Annotations[1]) && canvas.StyleTargets(true).Count == 1 && canvas.StyleTargets(false).Count == 0, "Editor: camada recém-criada");
+            canvas.Tool = EditorTool.Select;
+            expect(canvas.LastCreated == null, "Editor: a camada recém-criada deveria ser esquecida ao trocar de ferramenta");
+            canvas.SelectAll();
+            Gesture(300, 300, 300, 300);
+            expect(canvas.SelectedItems.Count == 1 && ReferenceEquals(canvas.Selected, doc.Annotations[0]), "Editor: clique em seleção múltipla");
+
+            // Locked layers stay.
+            canvas.SelectAll();
+            doc.Annotations[0].Locked = true;
+            canvas.DeleteSelected();
+            expect(doc.Annotations.Count == 1 && locked == 0, "Editor: excluir com uma camada travada na seleção");
+            canvas.Select(doc.Annotations[0]);
+            bool redo = history.CanRedo;
+            canvas.DeleteSelected();
+            canvas.NudgeSelected(1, 0);
+            expect(doc.Annotations.Count == 1 && locked == 2 && canvas.StyleTargets(true).Count == 0 && history.CanRedo == redo, "Editor: camada travada foi alterada");
+
+            // A held arrow key is one step.
+            Steps();
+            doc.Annotations = new List<Annotation> { new RectangleAnnotation { X1 = 50, Y1 = 50, X2 = 90, Y2 = 90 } };
+            history.Clear();
+            canvas.SetDocument(doc);
+            canvas.Select(doc.Annotations[0]);
+            for (int i = 0; i < 150; i++) canvas.NudgeSelected(0, 1);
+            Undo();
+            expect(!history.CanUndo && ((RectangleAnnotation)doc.Annotations[0]).Y1 == 50, "Editor: seta do teclado segurada");
+            canvas.Select(doc.Annotations[0]);
+            canvas.NudgeSelected(0, 1);
+            expect(history.CanUndo, "Editor: mover depois de desfazer precisa de um passo próprio");
+
+            // Step numbers follow undo, also after a restart.
+            history.Clear();
+            doc.Annotations.Clear();
+            canvas.Tool = EditorTool.Step;
+            void Badge() => canvas.Press(new Point(40 + doc.Annotations.Count * 50, 60));
+            for (int i = 0; i < 4; i++) Badge();
+            canvas.RestartNumbering();
+            Badge();
+            Undo();
+            Badge();
+            Badge();
+            Undo();
+            Badge();
+            Badge();
+            string numbers = string.Join(",", doc.Annotations.OfType<StepAnnotation>().Select(s => s.Number));
+            expect(numbers == "1,2,3,4,1,2,3", $"Editor: numeração dos passos ({numbers})");
+
+            // Pasting into a smaller capture, twice.
+            var far = new List<Annotation> { new RectangleAnnotation { X1 = 1200, Y1 = 700, X2 = 1400, Y2 = 800 } };
+            doc.Annotations.Clear();
+            expect(canvas.PasteLayers(AnnotationSerializer.Serialize(far)) && canvas.PasteLayers(AnnotationSerializer.Serialize(far)), "Editor: colar camadas");
+            var pasted = doc.Annotations.Select(a => a.GetBounds()).ToList();
+            expect(pasted.All(b => new Rect(0, 0, 760, 520).Contains(b)) && pasted[0] != pasted[1], $"Editor: camadas coladas fora da imagem ou sobrepostas ({string.Join(" / ", pasted)})");
+
+            // Crop: a slip does nothing; handles adjust; Esc cancels; applying returns to Select.
+            canvas.Tool = EditorTool.Crop;
+            Gesture(300, 300, 306, 306);
+            expect(canvas.PendingCrop == null && ReferenceEquals(doc.Image, image), "Recorte: um arrasto de 6 px não deveria valer");
+            Gesture(100, 100, 300, 250);
+            expect(canvas.PendingCrop == new PixelRect(100, 100, 200, 150) && ReferenceEquals(doc.Image, image), "Recorte: deveria esperar a confirmação");
+            Gesture(300, 250, 320, 260);
+            Gesture(100, 180, 90, 300);
+            expect(canvas.PendingCrop == new PixelRect(90, 100, 230, 160), $"Recorte: alças ({canvas.PendingCrop})");
+            Gesture(200, 200, 210, 190);
+            expect(canvas.PendingCrop == new PixelRect(100, 90, 230, 160), $"Recorte: mover ({canvas.PendingCrop})");
+            Gesture(600, 400, 601, 400);
+            expect(canvas.PendingCrop == new PixelRect(100, 90, 230, 160), "Recorte: um clique fora perdeu a área");
+            SnapshotCanvas(canvas, output("crop.png"));
+            expect(canvas.CancelGesture() && canvas.PendingCrop == null && !canvas.CancelGesture(), "Recorte: Esc");
+            Gesture(100, 90, 330, 250);
+            canvas.ApplyPendingCrop();
+            expect(doc.Image.PixelSize == new PixelSize(230, 160) && canvas.Tool == EditorTool.Select, "Recorte: aplicar");
+
+            // The history keeps the last steps of a large image, not a hundred copies of it, and shares equal layers.
+            var limited = new EditHistory(maxBytes: 10L * W0 * H0 * 4);
+            for (int i = 0; i < 40; i++) limited.Push(new EditorSnapshot(ImageUtil.FromBgra(new byte[W0 * H0 * 4], W0, H0), Array.Empty<Annotation>()));
+            int kept = 0;
+            for (; limited.CanUndo; kept++) limited.Undo(new EditorSnapshot(image, Array.Empty<Annotation>()));
+            expect(kept == 11, $"EditHistory: {kept} imagens guardadas em vez de 11");
+            var pen = new FreehandAnnotation();
+            for (int i = 0; i < 500; i++) pen.AddPoint(new Point(i / 3.0, i / 7.0));
+            var layers = new List<Annotation> { pen, new LineAnnotation() };
+            var shared = new EditHistory(maxBytes: 1);
+            for (int i = 0; i < 90; i++)
+            {
+                shared.Push(new EditorSnapshot(image, layers));
+                layers[1].Offset(1, 0);
+            }
+            expect(shared.Bytes < 60000, $"EditHistory: {shared.Bytes} bytes para 90 passos");
+            for (kept = 0; shared.CanUndo; kept++) shared.Undo(new EditorSnapshot(image, layers));
+            expect(kept == 3, "EditHistory: limite mínimo de passos");
+        }
+
+        private const int W0 = 64, H0 = 48;
+
+        private static void SnapshotCanvas(EditorCanvas canvas, string path)
+        {
+            var size = new Size(canvas.Width, canvas.Height);
+            canvas.Measure(size);
+            canvas.Arrange(new Rect(size));
+            using var rtb = new RenderTargetBitmap(PixelSize.FromSize(size, 1), new Vector(96, 96));
+            rtb.Render(canvas);
+            rtb.Save(path);
+        }
+
         // ---- test data -------------------------------------------------------------------
 
         /// <summary>A gradient with a grid, colour bars and fine detail, so every effect has something to show.</summary>
@@ -614,6 +937,7 @@ namespace ShotMark.Services
 
                 // Effects over the detailed area.
                 new PixelateAnnotation { X1 = 390, Y1 = 310, X2 = 490, Y2 = 390, BlockSize = 12 },
+                new RedactAnnotation { X1 = 390, Y1 = 400, X2 = 490, Y2 = 418 },
                 new BlurAnnotation { X1 = 510, Y1 = 310, X2 = 610, Y2 = 390, Strength = 10 },
                 new MagnifyAnnotation { X1 = 620, Y1 = 300, X2 = 740, Y2 = 420, Zoom = 2.5, ColorHex = "#FFFFFFFF", Thickness = 3 },
                 new SpotlightAnnotation { X1 = 15, Y1 = 15, X2 = 745, Y2 = 505, Dim = 0.35 },
