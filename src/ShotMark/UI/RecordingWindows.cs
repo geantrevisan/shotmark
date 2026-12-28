@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Shapes;
@@ -11,10 +12,12 @@ using ShotMark.Platform;
 
 namespace ShotMark.UI
 {
-    /// <summary>Click-through red frame around the area being recorded (never appears in the recording).</summary>
+    /// <summary>
+    /// Click-through red frame around the area being recorded. Never appears in the recording: where windows
+    /// cannot be left out of the picture, only the sides that fit outside the area are shown.
+    /// </summary>
     public sealed class RecordingFrame : Window
     {
-        private const int Pad = 4;
         private readonly PixelRect _area;
 
         public RecordingFrame(PixelRect area)
@@ -40,22 +43,26 @@ namespace ShotMark.UI
                 Margin = new Thickness(1),
             };
 
-            var bounds = new PixelRect(_area.X - Pad, _area.Y - Pad, _area.Width + Pad * 2, _area.Height + Pad * 2);
             double scale = WindowFit.MonitorAt(_area.Center).Scale;
             if (!(scale > 0)) scale = 1;
-            Position = bounds.Position;
-            Width = bounds.Width / scale;
-            Height = bounds.Height / scale;
+            int pad = (int)Math.Ceiling(4 * scale);
+            var bounds = new PixelRect(_area.X - pad, _area.Y - pad, _area.Width + pad * 2, _area.Height + pad * 2);
+            var platform = PlatformServices.Current;
+            // A frame that does not fit on the screen would be pushed back into the area by the window manager.
+            bool cutOff = !platform.CanExcludeFromCapture && platform.VirtualScreen.Intersect(bounds) != bounds;
+            var start = cutOff && Sides(_area, scale) is { Count: > 0 } visible ? visible[0] : bounds;
+            Position = start.Position;
+            Width = start.Width / scale;
+            Height = start.Height / scale;
 
             Opened += (_, _) =>
             {
-                var platform = PlatformServices.Current;
                 platform.ApplyTraits(this, WindowTraits.ClickThrough | WindowTraits.ExcludeFromCapture);
-                if (ActualTransparencyLevel == WindowTransparencyLevel.None)
+                if (ActualTransparencyLevel == WindowTransparencyLevel.None || cutOff)
                 {
                     // No transparent windows here (e.g. X11 without a compositor): one window would hide
-                    // the very area being recorded, so the frame is made of four thin opaque windows.
-                    UseStrips(bounds);
+                    // the very area being recorded, so the frame is made of thin opaque windows.
+                    UseStrips(Sides(_area, scale));
                     return;
                 }
                 platform.SetPixelBounds(this, bounds, topmost: true, activate: false);
@@ -67,25 +74,53 @@ namespace ShotMark.UI
             };
         }
 
-        private readonly System.Collections.Generic.List<Window> _strips = new System.Collections.Generic.List<Window>();
+        private readonly List<Window> _strips = new List<Window>();
 
-        private void UseStrips(PixelRect b)
+        internal static bool Overlap(PixelRect a, PixelRect b)
+        {
+            var i = a.Intersect(b);
+            return i.Width > 0 && i.Height > 0;
+        }
+
+        /// <summary>False when there is no place for any side of the frame (whole screen, and the system would record it).</summary>
+        public static bool CanShow(PixelRect area) =>
+            PlatformServices.Current.CanExcludeFromCapture || Sides(area, Math.Max(1, WindowFit.MonitorAt(area.Center).Scale)).Count > 0;
+
+        /// <summary>The frame as thin rectangles just outside the area; only the visible ones when they would be recorded.</summary>
+        private static List<PixelRect> Sides(PixelRect area, double scale)
+        {
+            int gap = (int)Math.Ceiling(scale), t = Math.Max(2, (int)Math.Round(2 * scale)), o = gap + t;
+            var sides = new List<PixelRect>
+            {
+                new PixelRect(area.X - o, area.Y - o, area.Width + 2 * o, t),
+                new PixelRect(area.X - o, area.Bottom + gap, area.Width + 2 * o, t),
+                new PixelRect(area.X - o, area.Y - o, t, area.Height + 2 * o),
+                new PixelRect(area.Right + gap, area.Y - o, t, area.Height + 2 * o),
+            };
+            var platform = PlatformServices.Current;
+            if (!platform.CanExcludeFromCapture)
+            {
+                var screen = platform.VirtualScreen;
+                sides = sides.ConvertAll(r => r.Intersect(screen));
+                sides.RemoveAll(r => r.Width < 1 || r.Height < 1 || Overlap(r, area));
+            }
+            return sides;
+        }
+
+        private void UseStrips(List<PixelRect> sides)
         {
             var platform = PlatformServices.Current;
             var red = new SolidColorBrush(Color.FromRgb(0xF0, 0x52, 0x52));
-            int t = Math.Max(2, (int)Math.Round(2 * (RenderScaling > 0 ? RenderScaling : 1)));
-            var top = new PixelRect(b.X + 1, b.Y + 1, b.Width - 2, t);
-            var others = new[]
-            {
-                new PixelRect(b.X + 1, b.Bottom - 1 - t, b.Width - 2, t),
-                new PixelRect(b.X + 1, b.Y + 1, t, b.Height - 2),
-                new PixelRect(b.Right - 1 - t, b.Y + 1, t, b.Height - 2),
-            };
-
             Content = null;
+            if (sides.Count == 0)
+            {
+                Close();
+                return;
+            }
             Background = red;
-            platform.SetPixelBounds(this, top, topmost: true, activate: false);
-            foreach (var r in others)
+            platform.SetPixelBounds(this, sides[0], topmost: true, activate: false);
+            sides.RemoveAt(0);
+            foreach (var r in sides)
             {
                 var w = new Window
                 {
@@ -216,29 +251,86 @@ namespace ShotMark.UI
             return b;
         }
 
-        /// <summary>Below the area if there is room, otherwise above, otherwise inside the top edge.</summary>
+        /// <summary>Beside the area, or inside its top edge when nothing else is left.</summary>
         private void PlaceNearAnchor()
         {
             double scale = RenderScaling > 0 ? RenderScaling : 1;
             // The content's own size: the window may not have been resized to it yet.
             var size = Content is Control c && c.DesiredSize.Width > 0 ? c.DesiredSize : Bounds.Size;
             int w = (int)Math.Ceiling(size.Width * scale), h = (int)Math.Ceiling(size.Height * scale);
-            var screen = WorkAreaFor(_anchor);
-            int x = _anchor.X + (_anchor.Width - w) / 2;
-            int y = _anchor.Bottom + 12;
-            if (y + h > screen.Bottom) y = _anchor.Y - h - 12;
-            if (y < screen.Y) y = _anchor.Y + 12;
-            x = Math.Max(screen.X + 4, Math.Min(screen.Right - w - 4, x));
-            Position = new PixelPoint(x, y);
+            var platform = PlatformServices.Current;
+            if (FindSpot(_anchor, new PixelSize(w, h), platform.Monitors, anyMonitor: !platform.CanExcludeFromCapture) is PixelPoint spot)
+            {
+                Position = spot;
+            }
+            else
+            {
+                var screen = WorkAreaFor(_anchor);
+                int x = _anchor.X + (_anchor.Width - w) / 2;
+                Position = new PixelPoint(Math.Max(screen.X + 4, Math.Min(screen.Right - w - 4, x)), Math.Max(screen.Y, _anchor.Y) + 12);
+            }
             Topmost = true;
         }
 
+        /// <summary>
+        /// False when a bar over this area would be part of the picture: the system cannot leave it out and
+        /// there is no room anywhere else.
+        /// </summary>
+        public static bool CanShow(PixelRect anchor)
+        {
+            var platform = PlatformServices.Current;
+            if (platform.CanExcludeFromCapture) return true;
+            // The size of the recording bar, with some slack for wider fonts.
+            double scale = Math.Max(1, WindowFit.MonitorAt(anchor.Center).Scale);
+            return FindSpot(anchor, new PixelSize((int)(430 * scale), (int)(60 * scale)), platform.Monitors, anyMonitor: true) != null;
+        }
+
+        /// <summary>
+        /// Where a window of this size does not cover the area: below it, above it, at its sides, or (when
+        /// <paramref name="anyMonitor"/>) on another monitor. Null when there is no such place.
+        /// </summary>
+        internal static PixelPoint? FindSpot(PixelRect anchor, PixelSize size, IReadOnlyList<MonitorInfo> monitors, bool anyMonitor)
+        {
+            const int Gap = 12, Edge = 4;
+            int w = size.Width, h = size.Height;
+            var main = MainMonitor(anchor, monitors);
+            var order = new List<PixelRect> { main.WorkArea };
+            if (anyMonitor)
+            {
+                foreach (var m in monitors) if (m.Bounds != main.Bounds) order.Add(m.WorkArea);
+            }
+
+            foreach (var screen in order)
+            {
+                int Clamp(int v, int lo, int hi) => Math.Max(lo, Math.Min(hi, v));
+                int x = Clamp(anchor.X + (anchor.Width - w) / 2, screen.X + Edge, screen.Right - w - Edge);
+                int y = Clamp(anchor.Y + (anchor.Height - h) / 2, screen.Y + Edge, screen.Bottom - h - Edge);
+                foreach (var p in new[]
+                {
+                    new PixelPoint(x, anchor.Bottom + Gap),
+                    new PixelPoint(x, anchor.Y - h - Gap),
+                    new PixelPoint(anchor.Right + Gap, y),
+                    new PixelPoint(anchor.X - w - Gap, y),
+                    // On another monitor: its top centre, wherever the area is.
+                    new PixelPoint(screen.X + (screen.Width - w) / 2, screen.Y + Gap),
+                })
+                {
+                    var r = new PixelRect(p, size);
+                    if (r.X < screen.X || r.Y < screen.Y || r.Right > screen.Right || r.Bottom > screen.Bottom) continue;
+                    if (!RecordingFrame.Overlap(r, anchor)) return p;
+                }
+            }
+            return null;
+        }
+
         /// <summary>Work area of the monitor that shows most of a rectangle (the nearest one when none does).</summary>
-        private static PixelRect WorkAreaFor(PixelRect r)
+        private static PixelRect WorkAreaFor(PixelRect r) => MainMonitor(r, PlatformServices.Current.Monitors).WorkArea;
+
+        private static MonitorInfo MainMonitor(PixelRect r, IReadOnlyList<MonitorInfo> monitors)
         {
             MonitorInfo? best = null;
             long bestArea = 0;
-            foreach (var m in PlatformServices.Current.Monitors)
+            foreach (var m in monitors)
             {
                 var i = m.Bounds.Intersect(r);
                 long area = i.Width > 0 && i.Height > 0 ? (long)i.Width * i.Height : 0;
@@ -248,7 +340,7 @@ namespace ShotMark.UI
                     best = m;
                 }
             }
-            return (best ?? WindowFit.MonitorAt(r.Center)).WorkArea;
+            return best ?? WindowFit.MonitorAt(r.Center);
         }
     }
 }

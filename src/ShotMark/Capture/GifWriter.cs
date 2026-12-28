@@ -1,23 +1,44 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.InteropServices;
+using Avalonia;
 using Avalonia.Media.Imaging;
 using ShotMark.Core;
 
 namespace ShotMark.Capture
 {
     /// <summary>
-    /// Builds an animated, looping GIF. Each frame gets its own 256-colour palette (median cut) and is
-    /// LZW-compressed here; the frames are assembled with per-frame delays and a NETSCAPE loop block.
-    /// Thread-safe as long as one thread at a time uses an instance.
+    /// Builds an animated, looping GIF. Frames are written as they arrive, each when the next different one
+    /// tells how long it stayed on screen. Only the rectangle that changed is stored, with its own palette
+    /// (median cut) and the pixels that did not change left transparent: an unchanged screen costs nothing and
+    /// never flickers. Thread-safe as long as one thread at a time uses an instance.
     /// </summary>
     public sealed class GifWriter
     {
-        private readonly List<(byte[] Palette, int PaletteBits, byte[] ImageData, int Width, int Height, int DelayCs)> _frames = new();
+        private const int MaxDelayCs = 65535; // the field has 16 bits
+        private const int MinDelayCs = 2;     // players slow down anything shorter
+
+        private readonly Stream _out;
+        private readonly BinaryWriter _w;
         private int _width;
         private int _height;
+        private byte[]? _screen;     // source pixels of the picture on screen
+        private byte[]? _pending;    // image block waiting for its delay
+        private bool _pendingTransparent;
+        private long _pendingStart;  // in 1/100 s, like every time in the file
+        private double _lastStartMs, _nextStartMs; // for frames added with a duration instead of a time
+        private bool _finished;
 
-        public int FrameCount => _frames.Count;
+        /// <param name="output">Where the file goes; not closed here. Without one, the file is built in memory for <see cref="Save(Stream)"/>.</param>
+        public GifWriter(Stream? output = null)
+        {
+            _out = output ?? new MemoryStream();
+            _w = new BinaryWriter(_out);
+        }
+
+        /// <summary>Different pictures so far.</summary>
+        public int FrameCount { get; private set; }
 
         /// <param name="delayMs">How long this frame stays on screen.</param>
         public void AddFrame(Bitmap frame, int delayMs) =>
@@ -26,22 +47,56 @@ namespace ShotMark.Capture
         /// <summary>Adds a frame from BGRA pixels (top-down, stride = width * 4; alpha is ignored).</summary>
         public void AddFrame(byte[] bgra, int width, int height, int delayMs)
         {
+            _lastStartMs = _nextStartMs;
+            _nextStartMs += delayMs;
+            AddFrame(bgra, width, height, TimeSpan.FromMilliseconds(_lastStartMs));
+        }
+
+        /// <summary>Updates the duration of the last frame added with one.</summary>
+        public void SetLastDelay(int delayMs) => _nextStartMs = _lastStartMs + delayMs;
+
+        /// <summary>Adds the picture shown from this moment of the recording on. The array is kept until the next frame.</summary>
+        public void AddFrame(byte[] bgra, int width, int height, TimeSpan time)
+        {
+            if (_finished) throw new InvalidOperationException("O GIF já foi concluído.");
             if (width < 1 || height < 1 || width > 65535 || height > 65535) throw new ArgumentException("Tamanho de quadro inválido.");
             if (bgra.Length < (long)width * height * 4) throw new ArgumentException("Dados de imagem incompletos.", nameof(bgra));
 
-            var indices = Quantize(bgra, width, height, out var palette);
-            var data = LzwEncode(indices, 8);
-            _width = Math.Max(_width, width);
-            _height = Math.Max(_height, height);
-            _frames.Add((palette, 8, data, width, height, Math.Max(2, delayMs / 10)));
+            if (_screen == null)
+            {
+                _width = width;
+                _height = height;
+                WriteHeader();
+            }
+            else if (width != _width || height != _height)
+            {
+                throw new ArgumentException("Todos os quadros do GIF precisam ter o mesmo tamanho.");
+            }
+
+            var changed = ChangedArea(_screen, bgra, width, height);
+            if (_screen != null && changed.Width == 0) return; // the same picture just stays longer
+
+            // Times are rounded from the start of the recording, so the rounding never adds up.
+            long start = Centiseconds(time);
+            if (_pending != null)
+            {
+                start = Math.Max(start, _pendingStart + MinDelayCs);
+                WritePending(start);
+            }
+            _pending = EncodeArea(_screen, bgra, width, changed, out _pendingTransparent);
+            _pendingStart = start;
+            _screen = bgra;
+            FrameCount++;
         }
 
-        /// <summary>Updates the delay of the last frame (used when the next frame arrives).</summary>
-        public void SetLastDelay(int delayMs)
+        /// <summary>Writes the last frame, on screen until <paramref name="end"/>, and the end of the file.</summary>
+        public void Finish(TimeSpan end)
         {
-            if (_frames.Count == 0) return;
-            var f = _frames[^1];
-            _frames[^1] = (f.Palette, f.PaletteBits, f.ImageData, f.Width, f.Height, Math.Max(2, delayMs / 10));
+            if (_finished) return;
+            _finished = true;
+            if (_pending != null) WritePending(Math.Max(Centiseconds(end), _pendingStart + MinDelayCs));
+            _w.Write((byte)0x3B);
+            _w.Flush();
         }
 
         public void Save(string path)
@@ -50,46 +105,137 @@ namespace ShotMark.Capture
             Save(fs);
         }
 
+        /// <summary>Finishes and copies a GIF built in memory.</summary>
         public void Save(Stream stream)
         {
-            var w = new BinaryWriter(stream);
-            w.Write(new[] { (byte)'G', (byte)'I', (byte)'F', (byte)'8', (byte)'9', (byte)'a' });
-            w.Write((ushort)_width);
-            w.Write((ushort)_height);
-            w.Write((byte)0x70); // no global colour table, 8-bit colour resolution
-            w.Write((byte)0);    // background colour index
-            w.Write((byte)0);    // pixel aspect ratio
+            if (_out is not MemoryStream memory) throw new InvalidOperationException("Este GIF já está sendo gravado em um arquivo.");
+            Finish(TimeSpan.FromMilliseconds(_nextStartMs));
+            memory.WriteTo(stream);
+            stream.Flush();
+        }
+
+        private static long Centiseconds(TimeSpan t) => (long)Math.Round(t.TotalMilliseconds / 10);
+
+        private void WriteHeader()
+        {
+            _w.Write(new[] { (byte)'G', (byte)'I', (byte)'F', (byte)'8', (byte)'9', (byte)'a' });
+            _w.Write((ushort)_width);
+            _w.Write((ushort)_height);
+            _w.Write((byte)0x70); // no global colour table, 8-bit colour resolution
+            _w.Write((byte)0);    // background colour index
+            _w.Write((byte)0);    // pixel aspect ratio
 
             // NETSCAPE2.0: loop forever.
-            w.Write(new byte[] { 0x21, 0xFF, 0x0B });
-            w.Write(System.Text.Encoding.ASCII.GetBytes("NETSCAPE2.0"));
-            w.Write(new byte[] { 0x03, 0x01, 0x00, 0x00, 0x00 });
+            _w.Write(new byte[] { 0x21, 0xFF, 0x0B });
+            _w.Write(System.Text.Encoding.ASCII.GetBytes("NETSCAPE2.0"));
+            _w.Write(new byte[] { 0x03, 0x01, 0x00, 0x00, 0x00 });
+        }
 
-            foreach (var f in _frames)
+        private void WritePending(long until)
+        {
+            long delay = until - _pendingStart;
+            WriteImage(_pending!, (int)Math.Min(delay, MaxDelayCs), _pendingTransparent);
+            // More than the field holds (almost 11 minutes without a change): continue with one invisible pixel.
+            for (delay -= MaxDelayCs; delay > 0; delay -= MaxDelayCs)
+                WriteImage(InvisiblePixel, (int)Math.Min(delay, MaxDelayCs), transparent: true);
+            _pending = null;
+            _w.Flush();
+        }
+
+        /// <param name="transparent">The last entry of the palette is transparent.</param>
+        private void WriteImage(byte[] block, int delayCs, bool transparent)
+        {
+            // Graphic Control Extension: dispose = none, so the picture stays under the next frame.
+            _w.Write(new byte[] { 0x21, 0xF9, 0x04, (byte)(transparent ? 0x05 : 0x04) });
+            _w.Write((ushort)delayCs);
+            int entries = 2 << (block[9] & 7);
+            _w.Write((byte)(transparent ? entries - 1 : 0));
+            _w.Write((byte)0);
+            _w.Write(block);
+        }
+
+        /// <summary>Image descriptor, palette of two colours and data of one transparent pixel.</summary>
+        private static readonly byte[] InvisiblePixel =
+        {
+            0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0x80,
+            0, 0, 0, 0, 0, 0,
+            2, 2, 0x4C, 0x01, 0,
+        };
+
+        /// <summary>The smallest rectangle with everything that differs (all of it without a previous picture, empty when nothing does).</summary>
+        private static PixelRect ChangedArea(byte[]? before, byte[] now, int width, int height)
+        {
+            if (before == null) return new PixelRect(0, 0, width, height);
+            int stride = width * 4;
+            bool RowEqual(int y) => before.AsSpan(y * stride, stride).SequenceEqual(now.AsSpan(y * stride, stride));
+            int top = 0, bottom = height;
+            while (top < bottom && RowEqual(top)) top++;
+            if (top == bottom) return default;
+            while (RowEqual(bottom - 1)) bottom--;
+
+            int left = width, right = 0;
+            for (int y = top; y < bottom; y++)
             {
-                // Graphic Control Extension: delay, no transparency, dispose = none.
-                w.Write(new byte[] { 0x21, 0xF9, 0x04, 0x04 });
-                w.Write((ushort)f.DelayCs);
-                w.Write(new byte[] { 0x00, 0x00 });
-
-                // Image descriptor with a local colour table.
-                w.Write((byte)0x2C);
-                w.Write((ushort)0);
-                w.Write((ushort)0);
-                w.Write((ushort)f.Width);
-                w.Write((ushort)f.Height);
-                w.Write((byte)(0x80 | (f.PaletteBits - 1)));
-                w.Write(f.Palette);
-                w.Write(f.ImageData);
+                var a = MemoryMarshal.Cast<byte, uint>(before.AsSpan(y * stride, stride));
+                var b = MemoryMarshal.Cast<byte, uint>(now.AsSpan(y * stride, stride));
+                int x = 0;
+                while (x < left && a[x] == b[x]) x++;
+                left = Math.Min(left, x);
+                x = width;
+                while (x > right && a[x - 1] == b[x - 1]) x--;
+                right = Math.Max(right, x);
             }
-            w.Write((byte)0x3B);
-            w.Flush();
+            return new PixelRect(left, top, right - left, bottom - top);
+        }
+
+        /// <summary>Image descriptor, local palette and compressed data of one rectangle.</summary>
+        private static byte[] EncodeArea(byte[]? before, byte[] now, int width, PixelRect area, out bool transparent)
+        {
+            int w = area.Width, h = area.Height;
+            var pixels = new byte[w * h * 4];
+            bool[]? same = null;
+            for (int y = 0; y < h; y++)
+            {
+                int src = ((area.Y + y) * width + area.X) * 4;
+                Buffer.BlockCopy(now, src, pixels, y * w * 4, w * 4);
+                if (before == null) continue;
+                var a = MemoryMarshal.Cast<byte, uint>(before.AsSpan(src, w * 4));
+                var b = MemoryMarshal.Cast<byte, uint>(now.AsSpan(src, w * 4));
+                for (int x = 0; x < w; x++)
+                {
+                    if (a[x] == b[x]) (same ??= new bool[w * h])[y * w + x] = true;
+                }
+            }
+
+            transparent = same != null;
+            var indices = Quantize(pixels, w, h, transparent ? 255 : 256, same, out var palette, out int colors);
+            // Small palettes for small changes (a blinking caret has two or three colours).
+            int bits = 1;
+            while (1 << bits < colors + (transparent ? 1 : 0)) bits++;
+            if (same != null)
+            {
+                byte clear = (byte)((1 << bits) - 1);
+                for (int i = 0; i < indices.Length; i++) if (same[i]) indices[i] = clear;
+            }
+
+            using var ms = new MemoryStream();
+            var o = new BinaryWriter(ms);
+            o.Write((byte)0x2C);
+            o.Write((ushort)area.X);
+            o.Write((ushort)area.Y);
+            o.Write((ushort)w);
+            o.Write((ushort)h);
+            o.Write((byte)(0x80 | (bits - 1)));
+            o.Write(palette, 0, 3 << bits);
+            o.Write(LzwEncode(indices, Math.Max(2, bits)));
+            o.Flush();
+            return ms.ToArray();
         }
 
         /// <summary>A single, non-animated GIF image (used when exporting a capture as .gif).</summary>
         public static byte[] EncodeStill(byte[] bgra, int width, int height)
         {
-            var indices = Quantize(bgra, width, height, out var palette);
+            var indices = Quantize(bgra, width, height, 256, null, out var palette, out _);
             var data = LzwEncode(indices, 8);
             using var ms = new MemoryStream();
             var w = new BinaryWriter(ms);
@@ -121,7 +267,8 @@ namespace ShotMark.Capture
             public int Axis, Range;       // longest axis (0 = r, 1 = g, 2 = b) and its extent
         }
 
-        private static byte[] Quantize(byte[] bgra, int width, int height, out byte[] palette)
+        /// <param name="skip">Pixels that need no colour (their index is meaningless).</param>
+        private static byte[] Quantize(byte[] bgra, int width, int height, int maxColors, bool[]? skip, out byte[] palette, out int colorCount)
         {
             const int Bins = 32768;
             var count = new int[Bins];
@@ -132,6 +279,7 @@ namespace ShotMark.Capture
 
             for (int i = 0, o = 0; i < n; i++, o += 4)
             {
+                if (skip != null && skip[i]) continue;
                 int b = bgra[o], g = bgra[o + 1], r = bgra[o + 2];
                 int bin = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
                 count[bin]++;
@@ -146,7 +294,7 @@ namespace ShotMark.Capture
             var list = colors.ToArray();
 
             var boxes = new List<Box> { Measure(new Box { Start = 0, Count = list.Length }, list, count) };
-            while (boxes.Count < 256)
+            while (boxes.Count < maxColors)
             {
                 // Split the box that holds the most pixels spread over more than one colour.
                 Box? best = null;
@@ -177,6 +325,7 @@ namespace ShotMark.Capture
                 boxes.Add(Measure(second, list, count));
             }
 
+            colorCount = boxes.Count;
             palette = new byte[768];
             var lut = new byte[Bins];
             for (int i = 0; i < boxes.Count; i++)

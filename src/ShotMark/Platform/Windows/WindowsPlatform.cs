@@ -438,6 +438,9 @@ namespace ShotMark.Platform.Windows
 
         private static IntPtr HandleOf(Window window) => window.TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
 
+        /// <summary>WDA_EXCLUDEFROMCAPTURE exists since Windows 10 2004; before that the window would be recorded.</summary>
+        public bool CanExcludeFromCapture { get; } = OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041);
+
         public void ApplyTraits(Window window, WindowTraits traits)
         {
             IntPtr hwnd = HandleOf(window);
